@@ -12,6 +12,7 @@ export const InputButton = {
   FIRE: 1 << 5,
   ADS: 1 << 6,
   RELOAD: 1 << 7,
+  MELEE: 1 << 8,
 } as const;
 
 export type AxisInput = -1 | 0 | 1;

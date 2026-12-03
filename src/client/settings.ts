@@ -14,8 +14,10 @@ export type BindAction =
   | 'leanRight'
   | 'reload'
   | 'inspect'
+  | 'melee'
   | 'slot1'
   | 'slot2'
+  | 'slot3'
   | 'resetPos';
 
 export interface CrosshairSettings {
@@ -56,8 +58,10 @@ export const DEFAULT_KEYBINDS: Record<BindAction, string> = {
   leanRight: 'KeyE',
   reload: 'KeyR',
   inspect: 'KeyF',
+  melee: 'KeyV',
   slot1: 'Digit1',
   slot2: 'Digit2',
+  slot3: 'Digit3',
   resetPos: 'KeyT',
 };
 
@@ -73,8 +77,10 @@ export const BIND_LABELS: Record<BindAction, string> = {
   leanRight: 'Lean Right',
   reload: 'Reload',
   inspect: 'Inspect',
-  slot1: 'Weapon 1',
-  slot2: 'Weapon 2',
+  melee: 'Quick Melee / Bonk',
+  slot1: 'Weapon 1 (Rifle)',
+  slot2: 'Weapon 2 (Pistol)',
+  slot3: 'Weapon 3 (Knife)',
   resetPos: 'Reset to Spawn',
 };
 

@@ -10,8 +10,12 @@ import {
   createInitialWeaponState,
   createNeutralInput,
   createRangeDummies,
+  createTacticalArenaMap,
+  createTacticalMapDummies,
   createTestBoxMap,
+  getWeaponMoveSpeedScale,
   resolveHitscanShot,
+  resolveMeleeAttack,
   stepWeapon,
 } from './index';
 
@@ -172,5 +176,131 @@ describe('sim/ weapons, recoil, spread, and hitboxes', () => {
     const sw = stepWeapon(w, createNeutralInput(150), { switchTo: 'rifle' }, 0, 0, true, tunables, rng);
     expect(sw.state.active).toBe('rifle');
     expect(sw.state.equipDurationSec).toBe(WEAPONS.rifle.equipTimeSec);
+  });
+
+  it('triggers Quick Melee gun bonk (V), interrupts reload, deals 55/95 dmg, and respects walls', () => {
+    const tunables = createDefaultTunables();
+    const rng = new SeededRng(17);
+    const world = createTacticalArenaMap();
+    const dummies = createTacticalMapDummies();
+    const bonkDummy = dummies.find((d) => d.label === 'BONK DUMMY')!;
+    expect(bonkDummy).toBeDefined();
+
+    // Start a rifle reload, then immediately hit V (MELEE) -> cancels reload and triggers 'bonk'
+    let w = createInitialWeaponState('rifle');
+    w = stepWeapon(w, { ...createNeutralInput(1), buttons: InputButton.FIRE }, {}, 0, 0, true, tunables, rng).state;
+    w = stepWeapon(w, { ...createNeutralInput(2), buttons: InputButton.RELOAD }, {}, 0, 0, true, tunables, rng).state;
+    expect(w.reloadTimerSec).toBeGreaterThan(0);
+
+    const bonkStep = stepWeapon(
+      w,
+      { ...createNeutralInput(3), buttons: InputButton.MELEE },
+      {},
+      0,
+      0,
+      true,
+      tunables,
+      rng,
+    );
+    expect(bonkStep.state.reloadTimerSec).toBe(0);
+    expect(bonkStep.state.meleeKind).toBe('bonk');
+    expect(bonkStep.events.melee).not.toBeNull();
+    expect(bonkStep.events.melee!.kind).toBe('bonk');
+
+    // Body bonk at 1.4 m -> 55 damage
+    const bodyHit = resolveMeleeAttack(
+      bonkDummy.x,
+      1.15,
+      bonkDummy.z + 1.4,
+      0,
+      0,
+      -1,
+      bonkStep.events.melee!,
+      world,
+      dummies,
+    );
+    expect(bodyHit.hitKind).toBe('dummy');
+    expect(bodyHit.hitZone).toBe('body');
+    expect(bodyHit.damage).toBe(55);
+    expect(bonkDummy.hp).toBe(45);
+
+    // Head bonk -> 95 damage -> kills dummy
+    const headHit = resolveMeleeAttack(
+      bonkDummy.x,
+      1.59,
+      bonkDummy.z + 1.4,
+      0,
+      0,
+      -1,
+      bonkStep.events.melee!,
+      world,
+      dummies,
+    );
+    expect(headHit.hitKind).toBe('dummy');
+    expect(headHit.hitZone).toBe('head');
+    expect(headHit.damage).toBe(95);
+    expect(headHit.killed).toBe(true);
+
+    // Wall occlusion check: Red spawn screen wall is at z = 36.5..37.5, x = -14..-5.5
+    // Place an active dummy behind the wall at (-9, 0, 35.8) and bonk from (-9, 1.2, 38.0) -> blocked!
+    const occludedDummy = { ...bonkDummy, id: 999, x: -9, y: 0, z: 35.8, hp: 100, alive: true };
+    const wallBlocked = resolveMeleeAttack(
+      -9,
+      1.2,
+      38.0,
+      0,
+      0,
+      -1,
+      bonkStep.events.melee!,
+      world,
+      [occludedDummy],
+    );
+    expect(wallBlocked.hitKind).toBe('world');
+    expect(occludedDummy.hp).toBe(100);
+  });
+
+  it('supports Tactical Knife (slot 3): +12% movement speed, LMB slash combo, and RMB 1-shot headshot stab', () => {
+    const tunables = createDefaultTunables();
+    const rng = new SeededRng(33);
+    const world = createTacticalArenaMap();
+    const dummies = createTacticalMapDummies();
+    const target = dummies.find((d) => d.label === 'BONK DUMMY')!;
+
+    let w = createInitialWeaponState('knife');
+    expect(w.active).toBe('knife');
+    expect(getWeaponMoveSpeedScale(w)).toBeCloseTo(1.12, 3);
+
+    // LMB slash -> 50 body / 90 head, alternating combo side
+    const s1 = stepWeapon(w, { ...createNeutralInput(1), buttons: InputButton.FIRE }, {}, 0, 0, true, tunables, rng);
+    expect(s1.events.melee?.kind).toBe('slash');
+    const firstCombo = s1.state.meleeComboFlip;
+
+    const slashRes = resolveMeleeAttack(target.x, 1.15, target.z + 1.5, 0, 0, -1, s1.events.melee!, world, dummies);
+    expect(slashRes.hitKind).toBe('dummy');
+    expect(slashRes.damage).toBe(50);
+
+    // Wait out slash cooldown, then slash again -> combo flips!
+    w = s1.state;
+    for (let t = 2; t <= 32; t++) {
+      w = stepWeapon(w, createNeutralInput(t), {}, 0, 0, true, tunables, rng).state;
+    }
+    const s2 = stepWeapon(w, { ...createNeutralInput(33), buttons: InputButton.FIRE }, {}, 0, 0, true, tunables, rng);
+    expect(s2.events.melee?.kind).toBe('slash');
+    expect(s2.state.meleeComboFlip).toBe(!firstCombo);
+
+    // Wait out cooldown, then RMB heavy stab to fresh dummy's head -> 150 dmg 1-shot kill
+    w = s2.state;
+    for (let t = 34; t <= 64; t++) {
+      w = stepWeapon(w, createNeutralInput(t), {}, 0, 0, true, tunables, rng).state;
+    }
+    target.hp = 100;
+    target.alive = true;
+    const stab = stepWeapon(w, { ...createNeutralInput(65), buttons: InputButton.ADS }, {}, 0, 0, true, tunables, rng);
+    expect(stab.events.melee?.kind).toBe('stab');
+    const stabRes = resolveMeleeAttack(target.x, 1.59, target.z + 1.5, 0, 0, -1, stab.events.melee!, world, dummies);
+    expect(stabRes.hitKind).toBe('dummy');
+    expect(stabRes.hitZone).toBe('head');
+    expect(stabRes.damage).toBe(150);
+    expect(stabRes.killed).toBe(true);
   });
 });

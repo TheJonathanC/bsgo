@@ -8,10 +8,12 @@ import {
   createDefaultTunables,
   createInitialPlayerState,
   createNeutralInput,
+  createTacticalArenaMap,
   createTestBoxMap,
   len2,
   quantizePitch,
   quantizeYaw,
+  raycastWorld,
   stepPlayer,
 } from './index';
 
@@ -339,5 +341,60 @@ describe('sim/ deterministic 64 Hz movement & collision', () => {
       const det = cx * z.x + cy * z.y + cz * z.z;
       expect(det).toBeCloseTo(1.0, 5);
     }
+  });
+
+  it('builds Tactical Arena with 5 Blue/Red spawns, blocked spawn-to-spawn LOS, right-handed OBBs, and walkable staircases', () => {
+    const world = createTacticalArenaMap();
+    const tunables = createDefaultTunables();
+
+    // 1) Spawns & zero direct spawn-to-spawn LOS
+    expect(world.blueSpawns.length).toBe(5);
+    expect(world.redSpawns.length).toBe(5);
+    const blue0 = world.blueSpawns[0]!;
+    const red0 = world.redSpawns[0]!;
+    const dx = blue0.x - red0.x;
+    const dz = blue0.z - red0.z;
+    const dist = Math.hypot(dx, dz);
+    const los = raycastWorld(red0.x, 1.62, red0.z, dx / dist, 0, dz / dist, dist, world);
+    expect(los.hit).toBe(true);
+    expect(los.distance).toBeLessThan(dist - 1.0);
+
+    // 2) Every OBB in Tactical Arena has right-handed det === +1
+    const obbs = world.colliders.filter((c) => c.kind === 'obb');
+    expect(obbs.length).toBeGreaterThan(0);
+    for (const o of obbs) {
+      const { axisX: x, axisY: y, axisZ: z } = o;
+      const det =
+        (x.y * y.z - x.z * y.y) * z.x +
+        (x.z * y.x - x.x * y.z) * z.y +
+        (x.x * y.y - x.y * y.x) * z.z;
+      expect(det).toBeCloseTo(1.0, 5);
+    }
+
+    // 3) Knife-out speed scale (+12%) is honored by movement sim
+    const knifeBase = createInitialPlayerState(world);
+    let knifeState = knifeBase;
+    for (let i = 1; i <= 64; i++) {
+      knifeState = stepPlayer(knifeState, makeInput(i, { moveRight: 1 }), world, tunables, 1.12);
+    }
+    expect(len2(knifeState.vx, knifeState.vz)).toBeCloseTo(tunables.runSpeed * 1.12, 2);
+
+    // 4) Climb Mid Bridge East staircase (x = 16, z = -3.0 -> -11.5, yaw = 0, target y = 3.3 m)
+    let midStairs = { ...createInitialPlayerState(world), x: 16.0, y: 0, z: -2.8, yaw: 0 };
+    midStairs = runTicks(midStairs, 95, world, tunables, () => ({ moveForward: 1, yawQ: quantizeYaw(0) }));
+    expect(midStairs.y).toBeCloseTo(3.3, 1);
+    expect(midStairs.grounded).toBe(true);
+
+    // 5) Climb A Heaven staircase (x = -35.5, z = -31.8 -> -23.0, yaw = PI, target y = 3.45 m)
+    let aStairs = { ...createInitialPlayerState(world), x: -35.5, y: 0, z: -31.8, yaw: Math.PI };
+    aStairs = runTicks(aStairs, 100, world, tunables, () => ({ moveForward: 1, yawQ: quantizeYaw(Math.PI) }));
+    expect(aStairs.y).toBeCloseTo(3.45, 1);
+    expect(aStairs.grounded).toBe(true);
+
+    // 6) Climb B Heaven 2nd-floor interior stairs (x = 65.2, z = -16.0 -> -6.8, yaw = PI, target y = 3.60 m)
+    let bStairs = { ...createInitialPlayerState(world), x: 65.2, y: 0, z: -16.0, yaw: Math.PI };
+    bStairs = runTicks(bStairs, 110, world, tunables, () => ({ moveForward: 1, yawQ: quantizeYaw(Math.PI) }));
+    expect(bStairs.y).toBeCloseTo(3.6, 1);
+    expect(bStairs.grounded).toBe(true);
   });
 });

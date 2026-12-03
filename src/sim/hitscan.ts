@@ -2,7 +2,7 @@ import { raycastWorld } from './collision';
 import { TICK_DT } from './input';
 import { clamp, dot3 } from './math';
 import { SurfaceType, World } from './world';
-import { WeaponId, WEAPONS, computeDamageForDistance } from './weapons';
+import { MeleeEvent, WeaponId, WEAPONS, computeDamageForDistance } from './weapons';
 
 export type HitZone = 'head' | 'body' | 'legs';
 
@@ -346,6 +346,165 @@ export function resolveHitscanShot(
 }
 
 /**
+ * Resolves a close-quarters melee attack (gun bonk, knife slash, or knife stab).
+ * Casts a center ray plus 4 tight cone-offset rays so melee hits feel crisp and fair
+ * while still respecting solid wall occlusion.
+ */
+export function resolveMeleeAttack(
+  ox: number,
+  oy: number,
+  oz: number,
+  dirX: number,
+  dirY: number,
+  dirZ: number,
+  melee: MeleeEvent,
+  world: World,
+  dummies: BeanDummy[],
+): HitscanResult {
+  // Build orthonormal tangent basis around aim direction for tiny cone spread
+  const upRefX = Math.abs(dirY) > 0.9 ? 1 : 0;
+  const upRefY = Math.abs(dirY) > 0.9 ? 0 : 1;
+  const upRefZ = 0;
+
+  let rx = dirY * upRefZ - dirZ * upRefY;
+  let ry = dirZ * upRefX - dirX * upRefZ;
+  let rz = dirX * upRefY - dirY * upRefX;
+  const rLen = Math.sqrt(rx * rx + ry * ry + rz * rz) || 1;
+  rx /= rLen;
+  ry /= rLen;
+  rz /= rLen;
+
+  const ux = ry * dirZ - rz * dirY;
+  const uy = rz * dirX - rx * dirZ;
+  const uz = rx * dirY - ry * dirX;
+
+  const offsets: Array<[number, number]> = [
+    [0, 0],
+    [0.11, 0],
+    [-0.11, 0],
+    [0, 0.09],
+    [0, -0.09],
+  ];
+
+  // Check world hit strictly along center ray
+  const centerWorld = raycastWorld(ox, oy, oz, dirX, dirY, dirZ, melee.reachM, world);
+
+  let hitDummy: BeanDummy | null = null;
+  let hitZone: HitZone | null = null;
+  let bestDist = melee.reachM;
+  let hitX = ox + dirX * melee.reachM;
+  let hitY = oy + dirY * melee.reachM;
+  let hitZ = oz + dirZ * melee.reachM;
+  let hitNx = -dirX;
+  let hitNy = -dirY;
+  let hitNz = -dirZ;
+
+  for (let o = 0; o < offsets.length; o++) {
+    const [sr, su] = offsets[o]!;
+    let dx = dirX + rx * sr + ux * su;
+    let dy = dirY + ry * sr + uy * su;
+    let dz = dirZ + rz * sr + uz * su;
+    const inv = 1 / (Math.sqrt(dx * dx + dy * dy + dz * dz) || 1);
+    dx *= inv;
+    dy *= inv;
+    dz *= inv;
+
+    const rayWall = raycastWorld(ox, oy, oz, dx, dy, dz, bestDist, world);
+    const maxT = rayWall.hit ? rayWall.distance : bestDist;
+
+    for (let i = 0; i < dummies.length; i++) {
+      const d = dummies[i]!;
+      const res = raycastBeanHitboxes(ox, oy, oz, dx, dy, dz, d, maxT);
+      if (res && res.t < bestDist) {
+        bestDist = res.t;
+        hitDummy = d;
+        hitZone = res.zone;
+        hitX = ox + dx * res.t;
+        hitY = oy + dy * res.t;
+        hitZ = oz + dz * res.t;
+        hitNx = res.nx;
+        hitNy = res.ny;
+        hitNz = res.nz;
+      }
+    }
+    // Prefer center ray hit immediately if it connected
+    if (o === 0 && hitDummy) break;
+  }
+
+  if (hitDummy && hitZone) {
+    const damage =
+      hitZone === 'head'
+        ? melee.damageHead
+        : hitZone === 'body'
+          ? melee.damageBody
+          : melee.damageLegs;
+    hitDummy.hp = Math.max(0, hitDummy.hp - damage);
+    hitDummy.hitFlashSec = 0.18;
+    hitDummy.flinchAngle = melee.kind === 'bonk' ? 0.45 : 0.32;
+
+    let killed = false;
+    if (hitDummy.hp <= 0) {
+      hitDummy.alive = false;
+      hitDummy.respawnTimerSec = 0.75;
+      killed = true;
+    }
+
+    return {
+      hit: true,
+      hitKind: 'dummy',
+      distance: bestDist,
+      x: hitX,
+      y: hitY,
+      z: hitZ,
+      nx: hitNx,
+      ny: hitNy,
+      nz: hitNz,
+      surface: 'concrete',
+      dummyId: hitDummy.id,
+      hitZone,
+      damage,
+      killed,
+    };
+  }
+
+  if (centerWorld.hit) {
+    return {
+      hit: true,
+      hitKind: 'world',
+      distance: centerWorld.distance,
+      x: centerWorld.x,
+      y: centerWorld.y,
+      z: centerWorld.z,
+      nx: centerWorld.nx,
+      ny: centerWorld.ny,
+      nz: centerWorld.nz,
+      surface: centerWorld.surface,
+      dummyId: null,
+      hitZone: null,
+      damage: 0,
+      killed: false,
+    };
+  }
+
+  return {
+    hit: false,
+    hitKind: 'none',
+    distance: melee.reachM,
+    x: ox + dirX * melee.reachM,
+    y: oy + dirY * melee.reachM,
+    z: oz + dirZ * melee.reachM,
+    nx: 0,
+    ny: 1,
+    nz: 0,
+    surface: 'concrete',
+    dummyId: null,
+    hitZone: null,
+    damage: 0,
+    killed: false,
+  };
+}
+
+/**
  * Creates the 5 interactive Firing Range Bean Dummies positioned in the center range lane.
  */
 export function createRangeDummies(): BeanDummy[] {
@@ -386,7 +545,7 @@ export function createRangeDummies(): BeanDummy[] {
       alive: true,
       respawnTimerSec: 0,
       strafeAmp: 2.6,
-      strafeSpeed: 1.75,
+      strafeSpeed: 2.1,
       strafePhase: 0,
       hitFlashSec: 0,
       flinchAngle: 0,

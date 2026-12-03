@@ -2,12 +2,17 @@ import { HitZone, MovementTunables, PlayerState, WEAPONS, WeaponState, len2 } fr
 import { APP_BUILD_LABEL, APP_VERSION } from '../../version';
 import { ClientSettings, formatKeyCode } from '../settings';
 
+export type MapId = 'tactical' | 'gym';
+export type SpawnSide = 'red' | 'blue';
+
 export interface HudCallbacks {
   onResume: () => void;
   onPlayFullscreen: () => void;
   onOpenSettings: () => void;
   onOpenTunables: () => void;
   onResetSpawn: () => void;
+  onSelectMap: (mapId: MapId) => void;
+  onSelectSpawnSide: (side: SpawnSide) => void;
 }
 
 export class Hud {
@@ -30,6 +35,7 @@ export class Hud {
   private readonly weaponNameEl: HTMLDivElement;
   private readonly slot1El: HTMLSpanElement;
   private readonly slot2El: HTMLSpanElement;
+  private readonly slot3El: HTMLSpanElement;
   private readonly ammoMagEl: HTMLSpanElement;
   private readonly ammoResEl: HTMLSpanElement;
   private readonly reloadTrackEl: HTMLDivElement;
@@ -37,17 +43,24 @@ export class Hud {
 
   private readonly pauseOverlayEl: HTMLDivElement;
   private readonly controlsSummaryEl: HTMLDivElement;
+  private readonly mapSelectEl: HTMLSelectElement;
+  private readonly sideSelectEl: HTMLSelectElement;
 
   private settings: ClientSettings;
 
-  // Counter-strafe stop-time tracker
   private prevVelX = 0;
   private prevVelZ = 0;
   private brakingStartMs: number | null = null;
   private toastHideTimer: number | null = null;
   private hitmarkerHideTimer: number | null = null;
 
-  constructor(root: HTMLElement, settings: ClientSettings, callbacks: HudCallbacks) {
+  constructor(
+    root: HTMLElement,
+    settings: ClientSettings,
+    initialMap: MapId,
+    initialSide: SpawnSide,
+    callbacks: HudCallbacks,
+  ) {
     this.settings = settings;
 
     // Crosshair
@@ -83,6 +96,7 @@ export class Hud {
     const corners = document.createElement('div');
     corners.className = 'hud-corners';
     corners.innerHTML = `
+      <span><span class="hud-key">V</span>Bonk</span>
       <span><span class="hud-key">F3</span>Perf</span>
       <span><span class="hud-key">F4</span>Tunables</span>
       <span><span class="hud-key">ESC</span>Menu</span>
@@ -92,7 +106,7 @@ export class Hud {
     this.counterStrafeToastEl = document.createElement('div');
     this.counterStrafeToastEl.className = 'counter-strafe-toast';
 
-    // Bottom-center minimal movement telemetry strip
+    // Bottom-center movement telemetry strip
     const bottom = document.createElement('div');
     bottom.className = 'hud-bottom';
 
@@ -141,7 +155,7 @@ export class Hud {
 
     bottom.append(speedMetric, div1, this.accuracyPillEl, div2, stanceMetric, div3, surfaceMetric);
 
-    // Bottom-right Weapon & Ammo card
+    // Bottom-right Weapon & Ammo card (1: Rifle, 2: Pistol, 3: Knife)
     const weaponCard = document.createElement('div');
     weaponCard.className = 'hud-weapon';
 
@@ -159,7 +173,10 @@ export class Hud {
     this.slot2El = document.createElement('span');
     this.slot2El.className = 'hud-slot';
     this.slot2El.textContent = '2';
-    slots.append(this.slot1El, this.slot2El);
+    this.slot3El = document.createElement('span');
+    this.slot3El.className = 'hud-slot';
+    this.slot3El.textContent = '3';
+    slots.append(this.slot1El, this.slot2El, this.slot3El);
     wTop.append(this.weaponNameEl, slots);
 
     const ammoRow = document.createElement('div');
@@ -190,10 +207,41 @@ export class Hud {
       <div class="pause-badge">${APP_VERSION} · ${APP_BUILD_LABEL}</div>
       <h1 class="pause-title">BSGO — Bean FPS</h1>
       <p class="pause-sub">
-        AK-Vandal &amp; Glock-17 with 64 Hz hitscan, learnable recoil patterns, procedural viewmodels,
-        synthesized audio, and interactive bean dummies in the center firing range.
+        3-lane tactical arena (Blue &amp; Red spawns, A Industrial, Mid Bridge, B City/Heaven),
+        AK-Vandal, Glock-17, Tactical Knife (3), and Quick Melee gun bonk (V).
       </p>
     `;
+
+    // Map & Spawn Side selectors
+    const mapRow = document.createElement('div');
+    mapRow.className = 'btn-row';
+    mapRow.style.marginBottom = '12px';
+
+    this.mapSelectEl = document.createElement('select');
+    this.mapSelectEl.className = 'setting-select';
+    this.mapSelectEl.style.padding = '8px 10px';
+    this.mapSelectEl.innerHTML = `
+      <option value="tactical">Map: Tactical Arena (3-Lane)</option>
+      <option value="gym">Map: Movement Gym &amp; Range</option>
+    `;
+    this.mapSelectEl.value = initialMap;
+    this.mapSelectEl.addEventListener('change', () => {
+      callbacks.onSelectMap(this.mapSelectEl.value as MapId);
+    });
+
+    this.sideSelectEl = document.createElement('select');
+    this.sideSelectEl.className = 'setting-select';
+    this.sideSelectEl.style.padding = '8px 10px';
+    this.sideSelectEl.innerHTML = `
+      <option value="red">Spawn: Red Side (South)</option>
+      <option value="blue">Spawn: Blue Side (North)</option>
+    `;
+    this.sideSelectEl.value = initialSide;
+    this.sideSelectEl.addEventListener('change', () => {
+      callbacks.onSelectSpawnSide(this.sideSelectEl.value as SpawnSide);
+    });
+
+    mapRow.append(this.mapSelectEl, this.sideSelectEl);
 
     const actions = document.createElement('div');
     actions.className = 'pause-actions';
@@ -236,7 +284,7 @@ export class Hud {
     this.controlsSummaryEl = document.createElement('div');
     this.controlsSummaryEl.className = 'controls-summary';
 
-    card.append(actions, this.controlsSummaryEl);
+    card.append(mapRow, actions, this.controlsSummaryEl);
     this.pauseOverlayEl.appendChild(card);
 
     root.append(
@@ -265,10 +313,10 @@ export class Hud {
     this.updateCrosshair(0.25, true, 0);
     const kb = settings.keybinds;
     this.controlsSummaryEl.innerHTML = `
-      <div><strong>LMB / RMB</strong> Fire / ADS</div>
-      <div><strong>${formatKeyCode(kb.slot1)} / ${formatKeyCode(kb.slot2)} / Wheel</strong> Guns</div>
+      <div><strong>LMB / RMB</strong> Fire / ADS (or Slash / Stab)</div>
+      <div><strong>${formatKeyCode(kb.slot1)}/${formatKeyCode(kb.slot2)}/${formatKeyCode(kb.slot3)}</strong> AK / Glock / Knife</div>
+      <div><strong>${formatKeyCode(kb.melee)}</strong> Quick Melee (Gun Bonk)</div>
       <div><strong>${formatKeyCode(kb.reload)} / ${formatKeyCode(kb.inspect)}</strong> Reload / Inspect</div>
-      <div><strong>${formatKeyCode(kb.crouch)} / ${formatKeyCode(kb.walk)}</strong> Crouch / Walk</div>
       <div><strong>${formatKeyCode(kb.leanLeft)} / ${formatKeyCode(kb.leanRight)}</strong> Lean (${settings.leanMode})</div>
       <div><strong>${formatKeyCode(kb.resetPos)}</strong> Reset Spawn</div>
     `;
@@ -280,7 +328,6 @@ export class Hud {
 
   triggerHitmarker(zone: HitZone, killed: boolean): void {
     this.hitmarkerEl.classList.remove('visible', 'headshot', 'kill');
-    // Force reflow so rapid shots re-pop crisply
     void this.hitmarkerEl.offsetWidth;
     this.hitmarkerEl.classList.add('visible');
     if (zone === 'head') this.hitmarkerEl.classList.add('headshot');
@@ -324,7 +371,7 @@ export class Hud {
     } else if (hSpeed > 0.2 && hSpeed <= tunables.walkSpeed + 0.15) {
       stance = 'WALK';
     } else if (hSpeed > tunables.walkSpeed + 0.15) {
-      stance = 'RUN';
+      stance = weapon.active === 'knife' ? 'SPRINT' : 'RUN';
     }
     this.stanceValEl.textContent = stance;
     this.surfaceValEl.textContent = state.groundSurface.toUpperCase();
@@ -340,9 +387,19 @@ export class Hud {
           : spec.name;
     this.slot1El.classList.toggle('active', weapon.active === 'rifle');
     this.slot2El.classList.toggle('active', weapon.active === 'pistol');
-    this.ammoMagEl.textContent = String(slot.ammoInMag);
-    this.ammoMagEl.classList.toggle('low', slot.ammoInMag <= Math.ceil(spec.magSize * 0.22));
-    this.ammoResEl.textContent = `/ ${slot.reserveAmmo}`;
+    this.slot3El.classList.toggle('active', weapon.active === 'knife');
+
+    if (spec.isMeleeOnly) {
+      this.ammoMagEl.textContent = 'MELEE';
+      this.ammoMagEl.style.fontSize = '20px';
+      this.ammoMagEl.classList.remove('low');
+      this.ammoResEl.textContent = 'LMB / RMB';
+    } else {
+      this.ammoMagEl.style.fontSize = '28px';
+      this.ammoMagEl.textContent = String(slot.ammoInMag);
+      this.ammoMagEl.classList.toggle('low', slot.ammoInMag <= Math.ceil(spec.magSize * 0.22));
+      this.ammoResEl.textContent = `/ ${slot.reserveAmmo}`;
+    }
 
     if (weapon.reloadTimerSec > 0 && weapon.reloadDurationSec > 0) {
       const pct = Math.min(100, Math.max(0, (1 - weapon.reloadTimerSec / weapon.reloadDurationSec) * 100));
@@ -353,10 +410,8 @@ export class Hud {
       this.reloadFillEl.style.width = '0%';
     }
 
-    // Dynamic crosshair driven directly by actual weapon spread degrees
     this.updateCrosshair(weapon.currentSpreadDeg, isAccurate, weapon.adsFraction);
 
-    // Counter-strafe stop-time toast
     const prevSpeed = len2(this.prevVelX, this.prevVelZ);
     const accel = (hSpeed - prevSpeed) * 60;
     if (state.grounded && prevSpeed > 5.2 && accel < -25 && this.brakingStartMs === null) {
@@ -388,7 +443,6 @@ export class Hud {
 
   private updateCrosshair(spreadDeg: number, isAccurate: boolean, adsFraction: number): void {
     const ch = this.settings.crosshair;
-    // Fade crosshair subtly during full ADS so iron sights stay crystal clear
     this.crosshairEl.style.opacity = String(1 - adsFraction * 0.65);
 
     const extraDeg = Math.max(0, spreadDeg - 0.3);

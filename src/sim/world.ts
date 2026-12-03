@@ -152,10 +152,12 @@ export interface World {
   readonly colliders: readonly Collider[];
   readonly grid: SpatialGrid;
   readonly spawn: SpawnPoint;
+  readonly blueSpawns: readonly SpawnPoint[];
+  readonly redSpawns: readonly SpawnPoint[];
   readonly markers: readonly MapMarker[];
 }
 
-class WorldBuilder {
+export class WorldBuilder {
   private nextId = 1;
   readonly colliders: Collider[] = [];
   readonly markers: MapMarker[] = [];
@@ -384,12 +386,19 @@ class WorldBuilder {
     this.markers.push({ x, y, z, title, subtitle });
   }
 
-  build(name: string, spawn: SpawnPoint): World {
+  build(
+    name: string,
+    spawn: SpawnPoint,
+    blueSpawns: readonly SpawnPoint[] = [spawn],
+    redSpawns: readonly SpawnPoint[] = [spawn],
+  ): World {
     return {
       name,
       colliders: this.colliders,
       grid: new SpatialGrid(this.colliders, 4),
       spawn,
+      blueSpawns,
+      redSpawns,
       markers: this.markers,
     };
   }

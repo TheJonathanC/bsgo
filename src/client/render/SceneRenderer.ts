@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   BeanDummy,
   CameraPose,
@@ -433,9 +434,9 @@ export class SceneRenderer {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0xc4d5e8, 0.0045);
+    this.scene.fog = new THREE.FogExp2(0xc4d5e8, 0.0028);
 
-    this.camera = new THREE.PerspectiveCamera(75, 16 / 9, 0.05, 320);
+    this.camera = new THREE.PerspectiveCamera(75, 16 / 9, 0.05, 360);
     this.camera.rotation.order = 'YXZ';
 
     this.scene.add(createSkyDome());
@@ -444,15 +445,15 @@ export class SceneRenderer {
     this.scene.add(hemi);
 
     this.sunLight = new THREE.DirectionalLight(0xfff6e5, 1.55);
-    this.sunLight.position.set(32, 52, 36);
+    this.sunLight.position.set(52, 82, 56);
     this.sunLight.castShadow = settings.shadows !== 'off';
-    this.sunLight.shadow.camera.left = -42;
-    this.sunLight.shadow.camera.right = 42;
-    this.sunLight.shadow.camera.top = 42;
-    this.sunLight.shadow.camera.bottom = -42;
-    this.sunLight.shadow.camera.near = 5;
-    this.sunLight.shadow.camera.far = 140;
-    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.camera.left = -78;
+    this.sunLight.shadow.camera.right = 78;
+    this.sunLight.shadow.camera.top = 78;
+    this.sunLight.shadow.camera.bottom = -78;
+    this.sunLight.shadow.camera.near = 10;
+    this.sunLight.shadow.camera.far = 220;
+    this.sunLight.shadow.bias = -0.0006;
     this.scene.add(this.sunLight);
 
     const surfaces: SurfaceType[] = ['concrete', 'metal', 'wood', 'gravel', 'grass'];
@@ -461,6 +462,24 @@ export class SceneRenderer {
     }
 
     this.scene.add(this.worldGroup);
+    this.loadWorld(world, dummies);
+
+    this.applySettings(settings);
+    this.handleResize();
+    window.addEventListener('resize', this.handleResize);
+  }
+
+  loadWorld(world: World, dummies: readonly BeanDummy[]): void {
+    // Dispose previous world meshes & dummy visuals cleanly
+    while (this.worldGroup.children.length > 0) {
+      const child = this.worldGroup.children[0]!;
+      this.worldGroup.remove(child);
+      if (child instanceof THREE.Mesh) {
+        child.geometry.dispose();
+      }
+    }
+    this.dummyVisuals.clear();
+
     this.buildWorldMeshes(world);
 
     for (const d of dummies) {
@@ -468,10 +487,6 @@ export class SceneRenderer {
       this.dummyVisuals.set(d.id, vis);
       this.worldGroup.add(vis.group);
     }
-
-    this.applySettings(settings);
-    this.handleResize();
-    window.addEventListener('resize', this.handleResize);
   }
 
   getCanvas(): HTMLCanvasElement {
@@ -530,9 +545,11 @@ export class SceneRenderer {
 
   private buildWorldMeshes(world: World): void {
     const materialCache = new Map<string, THREE.MeshStandardMaterial>();
+    const buckets = new Map<string, THREE.BufferGeometry[]>();
+    const floorBuckets = new Map<string, THREE.BufferGeometry[]>();
     const sprayWallTex = createSprayBoardTexture();
 
-    const getMaterial = (c: Collider): THREE.MeshStandardMaterial => {
+    const getMaterial = (c: Collider): { key: string; mat: THREE.MeshStandardMaterial } => {
       const key = `${c.surface}:${c.color}`;
       let mat = materialCache.get(key);
       if (!mat) {
@@ -553,11 +570,29 @@ export class SceneRenderer {
         });
         materialCache.set(key, mat);
       }
-      return mat;
+      return { key, mat };
     };
 
+    const pushToBucket = (
+      map: Map<string, THREE.BufferGeometry[]>,
+      key: string,
+      geo: THREE.BufferGeometry,
+    ): void => {
+      let arr = map.get(key);
+      if (!arr) {
+        arr = [];
+        map.set(key, arr);
+      }
+      arr.push(geo);
+    };
+
+    const mat4 = new THREE.Matrix4();
+    const posVec = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scaleOne = new THREE.Vector3(1, 1, 1);
+
     for (const c of world.colliders) {
-      const mat = getMaterial(c);
+      const { key, mat } = getMaterial(c);
 
       if (c.kind === 'aabb') {
         const sx = c.maxX - c.minX;
@@ -565,56 +600,75 @@ export class SceneRenderer {
         const sz = c.maxZ - c.minZ;
         const geo = new THREE.BoxGeometry(sx, sy, sz);
 
-        let meshMat: THREE.Material | THREE.Material[] = mat;
         if (c.tag === 'spray-wall') {
           const targetMat = new THREE.MeshStandardMaterial({
             map: sprayWallTex,
             roughness: 0.85,
             metalness: 0.02,
           });
-          // +Z face (index 4) faces the player firing line
-          meshMat = [mat, mat, mat, mat, targetMat, mat];
-        } else {
-          applyBoxWorldUvs(geo, sx, sy, sz);
+          const mesh = new THREE.Mesh(geo, [mat, mat, mat, mat, targetMat, mat]);
+          mesh.position.set(
+            (c.minX + c.maxX) * 0.5,
+            (c.minY + c.maxY) * 0.5,
+            (c.minZ + c.maxZ) * 0.5,
+          );
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          this.worldGroup.add(mesh);
+          continue;
         }
 
-        const mesh = new THREE.Mesh(geo, meshMat);
-        mesh.position.set(
+        applyBoxWorldUvs(geo, sx, sy, sz);
+        geo.translate(
           (c.minX + c.maxX) * 0.5,
           (c.minY + c.maxY) * 0.5,
           (c.minZ + c.maxZ) * 0.5,
         );
-        mesh.castShadow = c.tag !== 'floor';
-        mesh.receiveShadow = true;
-        this.worldGroup.add(mesh);
+        pushToBucket(c.tag === 'floor' ? floorBuckets : buckets, key, geo);
       } else if (c.kind === 'obb') {
         const sx = c.halfExtents.x * 2;
         const sy = c.halfExtents.y * 2;
         const sz = c.halfExtents.z * 2;
         const geo = new THREE.BoxGeometry(sx, sy, sz);
         applyBoxWorldUvs(geo, sx, sy, sz);
-        const mesh = new THREE.Mesh(geo, mat);
-        mesh.position.set(c.center.x, c.center.y, c.center.z);
 
         const basis = new THREE.Matrix4().makeBasis(
           new THREE.Vector3(c.axisX.x, c.axisX.y, c.axisX.z),
           new THREE.Vector3(c.axisY.x, c.axisY.y, c.axisY.z),
           new THREE.Vector3(c.axisZ.x, c.axisZ.y, c.axisZ.z),
         );
-        mesh.quaternion.setFromRotationMatrix(basis);
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
-        this.worldGroup.add(mesh);
+        quat.setFromRotationMatrix(basis);
+        posVec.set(c.center.x, c.center.y, c.center.z);
+        mat4.compose(posVec, quat, scaleOne);
+        geo.applyMatrix4(mat4);
+        pushToBucket(buckets, key, geo);
       } else {
         const h = c.yMax - c.yMin;
-        const geo = new THREE.CylinderGeometry(c.radius, c.radius, h, 24);
-        const mesh = new THREE.Mesh(geo, mat);
-        mesh.position.set(c.x, (c.yMin + c.yMax) * 0.5, c.z);
-        mesh.castShadow = true;
+        const geo = new THREE.CylinderGeometry(c.radius, c.radius, h, 20);
+        geo.translate(c.x, (c.yMin + c.yMax) * 0.5, c.z);
+        pushToBucket(buckets, key, geo);
+      }
+    }
+
+    // Merge all static structures per material (keeps draw calls ~15-25 even on huge maps!)
+    const emitMerged = (map: Map<string, THREE.BufferGeometry[]>, castShadow: boolean): void => {
+      for (const [key, geos] of map) {
+        const mat = materialCache.get(key);
+        if (!mat || geos.length === 0) continue;
+        const merged = geos.length === 1 ? geos[0]! : mergeGeometries(geos, false);
+        if (!merged) continue;
+        if (geos.length > 1) {
+          for (const g of geos) g.dispose();
+        }
+        const mesh = new THREE.Mesh(merged, mat);
+        mesh.castShadow = castShadow;
         mesh.receiveShadow = true;
         this.worldGroup.add(mesh);
       }
-    }
+    };
+
+    emitMerged(floorBuckets, false);
+    emitMerged(buckets, true);
 
     for (const m of world.markers) {
       this.worldGroup.add(createMarkerSprite(m));

@@ -1,14 +1,19 @@
 import * as THREE from 'three';
 import './ui/styles.css';
 import {
+  BeanDummy,
   SeededRng,
   TICK_DT,
   WEAPONS,
+  World,
+  clamp,
   clonePlayerState,
   createDefaultTunables,
   createInitialPlayerState,
   createInitialWeaponState,
   createRangeDummies,
+  createTacticalArenaMap,
+  createTacticalMapDummies,
   createTestBoxMap,
   getCameraPose,
   getCameraRecoilOffsetRad,
@@ -18,6 +23,7 @@ import {
   raycastWorld,
   refillReserveAmmo,
   resolveHitscanShot,
+  resolveMeleeAttack,
   stepPlayer,
   stepRangeDummies,
   stepWeapon,
@@ -29,7 +35,7 @@ import { SceneRenderer } from './render/SceneRenderer';
 import { ViewmodelRenderer } from './render/ViewmodelRenderer';
 import { loadSettings, saveSettings } from './settings';
 import { DebugOverlay } from './ui/DebugOverlay';
-import { Hud } from './ui/Hud';
+import { Hud, MapId, SpawnSide } from './ui/Hud';
 import { SettingsModal } from './ui/SettingsModal';
 import { TunablesPanel } from './ui/TunablesPanel';
 
@@ -41,9 +47,34 @@ function bootstrap(): void {
 
   const settings = loadSettings();
   const tunables = createDefaultTunables();
-  const world = createTestBoxMap();
-  const dummies = createRangeDummies();
   const simRng = new SeededRng(0x5eed1337);
+
+  let currentMapId: MapId = 'tactical';
+  let currentSpawnSide: SpawnSide = 'red';
+
+  const buildMapBundle = (mapId: MapId): { world: World; dummies: BeanDummy[] } => {
+    if (mapId === 'tactical') {
+      return { world: createTacticalArenaMap(), dummies: createTacticalMapDummies() };
+    }
+    return { world: createTestBoxMap(), dummies: createRangeDummies() };
+  };
+
+  let { world, dummies } = buildMapBundle(currentMapId);
+
+  const getActiveSpawn = () => {
+    const list = currentSpawnSide === 'blue' ? world.blueSpawns : world.redSpawns;
+    return list[0] ?? world.spawn;
+  };
+
+  const makeSpawnState = () => {
+    const sp = getActiveSpawn();
+    const base = createInitialPlayerState(world);
+    base.x = sp.x;
+    base.y = sp.y;
+    base.z = sp.z;
+    base.yaw = sp.yaw;
+    return base;
+  };
 
   const renderer = new SceneRenderer(root, world, dummies, settings);
   const viewmodel = new ViewmodelRenderer(renderer.renderer);
@@ -55,12 +86,15 @@ function bootstrap(): void {
     viewmodel.resize(window.innerWidth / Math.max(window.innerHeight, 1));
   });
 
-  let prevState = createInitialPlayerState(world);
+  let prevState = makeSpawnState();
   let currState = clonePlayerState(prevState);
   let currWeapon = createInitialWeaponState('rifle');
   let simTick = 0;
   let accumulator = 0;
   let lastFrameMs = performance.now();
+
+  // Continuous Source-style stair camera smoother + landing dip + run FOV kick
+  let smoothCameraFeetY = currState.y;
   let smoothSpeedFov = 0;
   let landDipY = 0;
   let landDipVel = 0;
@@ -74,10 +108,24 @@ function bootstrap(): void {
   const camFwdScratch = new THREE.Vector3();
 
   const resetToSpawn = (): void => {
-    prevState = createInitialPlayerState(world);
+    prevState = makeSpawnState();
     currState = clonePlayerState(prevState);
     currWeapon = createInitialWeaponState(currWeapon.active);
-    input.setOrientation(world.spawn.yaw, 0);
+    smoothCameraFeetY = currState.y;
+    landDipY = 0;
+    landDipVel = 0;
+    input.setOrientation(currState.yaw, 0);
+  };
+
+  const switchMap = (mapId: MapId): void => {
+    if (mapId === currentMapId) return;
+    currentMapId = mapId;
+    const next = buildMapBundle(mapId);
+    world = next.world;
+    dummies = next.dummies;
+    effects.clearDecals();
+    renderer.loadWorld(world, dummies);
+    resetToSpawn();
   };
 
   const debugOverlay = new DebugOverlay(root);
@@ -124,7 +172,7 @@ function bootstrap(): void {
     },
   });
 
-  input.setOrientation(world.spawn.yaw, 0);
+  input.setOrientation(currState.yaw, 0);
 
   const settingsModal = new SettingsModal(root, settings, {
     onUpdate: (updated) => {
@@ -141,7 +189,7 @@ function bootstrap(): void {
     },
   });
 
-  const hud = new Hud(root, settings, {
+  const hud = new Hud(root, settings, currentMapId, currentSpawnSide, {
     onResume: () => {
       input.requestPointerLock();
     },
@@ -157,6 +205,13 @@ function bootstrap(): void {
       tunablesPanel.show();
     },
     onResetSpawn: () => {
+      resetToSpawn();
+    },
+    onSelectMap: (mapId) => {
+      switchMap(mapId);
+    },
+    onSelectSpawnSide: (side) => {
+      currentSpawnSide = side;
       resetToSpawn();
     },
   });
@@ -181,14 +236,14 @@ function bootstrap(): void {
       input.setWeaponContext(currWeapon.active, currWeapon.adsFraction);
       const { input: tickInput, weaponCmd } = input.sampleTickInput(simTick);
 
-      // 1. Step movement (with rifle ADS speed multiplier)
+      // 1. Step movement (with rifle ADS / knife sprint speed multiplier)
       const moveScale = getWeaponMoveSpeedScale(currWeapon);
       currState = stepPlayer(prevState, tickInput, world, tunables, moveScale);
 
-      // 2. Step range dummies (strafing + respawn timers)
+      // 2. Step interactive dummies
       stepRangeDummies(dummies);
 
-      // 3. Step weapons (fire rate, recoil, spread, reload, equip, ADS)
+      // 3. Step weapons (firearms, knife, quick melee bonk)
       const wRes = stepWeapon(
         currWeapon,
         tickInput,
@@ -202,21 +257,26 @@ function bootstrap(): void {
       currWeapon = wRes.state;
       const wEvents = wRes.events;
 
-      // Infinite reserve refresh in Firing Range so playtesting never runs dry
+      // Infinite reserve refresh in solo sandbox
+      const activeSpec = WEAPONS[currWeapon.active];
       const activeSlot = currWeapon.slots[currWeapon.active];
-      if (activeSlot.reserveAmmo < WEAPONS[currWeapon.active].magSize && currWeapon.reloadTimerSec <= 0) {
+      if (!activeSpec.isMeleeOnly && activeSlot.reserveAmmo < activeSpec.magSize && currWeapon.reloadTimerSec <= 0) {
         refillReserveAmmo(currWeapon);
       }
 
       // 4. Movement audio & crisp landing dip
-      if (currState.jumpedThisTick) sound.playJump();
+      if (currState.jumpedThisTick) {
+        sound.playJump();
+        // Snap stair smoother immediately on jump so liftoff feels 100% crisp
+        smoothCameraFeetY = currState.y;
+      }
       if (currState.landedThisTick) {
         sound.playLand(currState.groundSurface, currState.landImpactSpeed);
         landDipVel -= Math.min(1.4, currState.landImpactSpeed * 0.22);
       }
       if (currState.footstepThisTick) sound.playFootstep(currState.groundSurface);
 
-      // 5. Weapon audio, hitscan & VFX
+      // 5. Weapon & Melee audio, hitscan, and VFX
       if (wEvents.equipped) {
         sound.playEquip(wEvents.equipped);
       }
@@ -226,6 +286,52 @@ function bootstrap(): void {
       if (wEvents.reloadCue) {
         sound.playReloadCue(wEvents.reloadCue, currWeapon.active);
       }
+
+      if (wEvents.melee) {
+        const melee = wEvents.melee;
+        const isHeavy = melee.kind === 'bonk' || melee.kind === 'stab';
+        sound.playMeleeSwing(isHeavy);
+
+        const baseYaw = input.getLiveYaw();
+        const basePitch = input.getLivePitch();
+        const eyePose = getCameraPose(currState, tunables, baseYaw, basePitch);
+        const cosP = Math.cos(basePitch);
+        const dirX = -Math.sin(baseYaw) * cosP;
+        const dirY = Math.sin(basePitch);
+        const dirZ = -Math.cos(baseYaw) * cosP;
+
+        const hit = resolveMeleeAttack(
+          eyePose.x,
+          eyePose.y,
+          eyePose.z,
+          dirX,
+          dirY,
+          dirZ,
+          melee,
+          world,
+          dummies,
+        );
+
+        hitPointScratch.set(hit.x, hit.y, hit.z);
+        hitNormalScratch.set(hit.nx, hit.ny, hit.nz);
+
+        if (hit.hitKind === 'dummy' && hit.hitZone) {
+          effects.spawnImpact(hitPointScratch, hitNormalScratch, 'concrete', true);
+          sound.playMeleeHit(melee.kind === 'bonk', isHeavy);
+          if (hit.hitZone === 'head') sound.playHitHead();
+          if (hit.killed) sound.playKillConfirm();
+
+          hud.triggerHitmarker(hit.hitZone, hit.killed);
+          const proj = renderer.projectToScreen(hit.x, hit.y, hit.z);
+          if (proj.visible) {
+            hud.spawnDamageNumber(proj.x, proj.y, hit.damage, hit.hitZone, hit.killed);
+          }
+        } else if (hit.hitKind === 'world') {
+          effects.spawnImpact(hitPointScratch, hitNormalScratch, hit.surface, false);
+          sound.playMeleeHit(melee.kind === 'bonk', isHeavy);
+        }
+      }
+
       if (wEvents.shot) {
         const shot = wEvents.shot;
         sound.playGunshot(shot.weaponId);
@@ -302,7 +408,7 @@ function bootstrap(): void {
       accumulator = 0;
     }
 
-    // Critically damped landing camera dip spring (~100 ms recovery)
+    // Critically damped landing camera dip spring
     const dipOmega = 32;
     const dipAccel = -dipOmega * dipOmega * landDipY - 2 * dipOmega * landDipVel;
     landDipVel += dipAccel * frameSec;
@@ -311,18 +417,40 @@ function bootstrap(): void {
     const alpha = accumulator / TICK_DT;
     const interpState = interpolatePlayerState(prevState, currState, alpha);
 
-    // Apply live mouse yaw/pitch + weapon camera recoil (~60% pattern + critically damped punch)
+    // Source-style continuous grounded stair smoothing:
+    // low-pass filters discrete stair risers into a silky ramp-like climb/descent (zero shake!)
+    if (currState.grounded) {
+      const diff = interpState.y - smoothCameraFeetY;
+      if (Math.abs(diff) > 0.65) {
+        // Teleport or large drop: snap immediately
+        smoothCameraFeetY = interpState.y;
+      } else {
+        const smoothAlpha = 1 - Math.exp(-frameSec * 12);
+        smoothCameraFeetY += diff * smoothAlpha;
+        smoothCameraFeetY = clamp(smoothCameraFeetY, interpState.y - 0.45, interpState.y + 0.45);
+      }
+    } else {
+      // Airborne: track directly with ultra-fast catchup so jumps feel 100% instant
+      const airAlpha = 1 - Math.exp(-frameSec * 45);
+      smoothCameraFeetY += (interpState.y - smoothCameraFeetY) * airAlpha;
+    }
+
+    // Apply live mouse yaw/pitch + weapon camera recoil
     const camRecoil = getCameraRecoilOffsetRad(currWeapon);
     const liveYaw = input.getLiveYaw() + camRecoil.yawRad;
     const livePitch = Math.max(-1.55, Math.min(1.55, input.getLivePitch() + camRecoil.pitchRad));
-    const pose = getCameraPose(interpState, tunables, liveYaw, livePitch);
+    const smoothedInterp = { ...interpState, y: smoothCameraFeetY };
+    const pose = getCameraPose(smoothedInterp, tunables, liveYaw, livePitch);
     pose.y += landDipY;
 
-    // Smooth ADS FOV zoom + dynamic run-speed FOV kick (+2.0° at sprint/run)
+    // Smooth ADS FOV zoom + dynamic run-speed FOV kick
     const hSpeed = len2(currState.vx, currState.vz);
     const targetSpeedFov =
       currWeapon.adsFraction < 0.1
-        ? Math.min(2.2, Math.max(0, (hSpeed - tunables.walkSpeed) / Math.max(1, tunables.runSpeed - tunables.walkSpeed)) * 2.2)
+        ? Math.min(
+            2.6,
+            Math.max(0, (hSpeed - tunables.walkSpeed) / Math.max(1, tunables.runSpeed - tunables.walkSpeed)) * 2.2,
+          )
         : 0;
     smoothSpeedFov += (targetSpeedFov - smoothSpeedFov) * (1 - Math.exp(-frameSec * 12));
 
@@ -330,7 +458,6 @@ function bootstrap(): void {
     const zoom = 1 + (activeSpec.adsZoom - 1) * currWeapon.adsFraction;
     renderer.setZoomAndSpeedFov(zoom, smoothSpeedFov);
 
-    // Sync dummies, VFX, and spring-animated viewmodel
     renderer.syncDummies(dummies);
     effects.update(frameSec);
 
@@ -341,7 +468,7 @@ function bootstrap(): void {
 
     // Pass 1: World + dummies + VFX
     const renderStats = renderer.render(pose);
-    // Pass 2: Depth-cleared FOV 54° procedural gun viewmodel
+    // Pass 2: Depth-cleared FOV 54° procedural weapon/knife viewmodel
     viewmodel.render(renderer.renderer);
 
     hud.update(currState, currWeapon, tunables, nowMs);
@@ -352,7 +479,7 @@ function bootstrap(): void {
       const dirX = -Math.sin(pose.yaw) * cosP;
       const dirY = Math.sin(pose.pitch);
       const dirZ = -Math.cos(pose.yaw) * cosP;
-      const aimHit = raycastWorld(pose.x, pose.y, pose.z, dirX, dirY, dirZ, 120, world);
+      const aimHit = raycastWorld(pose.x, pose.y, pose.z, dirX, dirY, dirZ, 160, world);
       aimDistance = aimHit.hit ? aimHit.distance : null;
     }
 

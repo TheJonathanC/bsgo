@@ -31,6 +31,7 @@ const LOCKED_KEYBOARD_CODES = [
   'KeyF',
   'KeyT',
   'KeyC',
+  'KeyV',
   'Space',
   'ControlLeft',
   'ControlRight',
@@ -41,6 +42,7 @@ const LOCKED_KEYBOARD_CODES = [
   'Tab',
   'Digit1',
   'Digit2',
+  'Digit3',
   'F3',
   'F4',
 ];
@@ -80,6 +82,7 @@ export class InputManager {
   private fireQueued = false;
   private reloadQueued = false;
   private inspectQueued = false;
+  private meleeQueued = false;
   private pendingSwitch: WeaponId | null = null;
   private currentWeapon: WeaponId = 'rifle';
 
@@ -244,6 +247,7 @@ export class InputManager {
       this.fireQueued = false;
       this.reloadQueued = false;
       this.inspectQueued = false;
+      this.meleeQueued = false;
       this.pendingSwitch = null;
       return {
         input: {
@@ -302,6 +306,11 @@ export class InputManager {
       this.reloadQueued = false;
     }
 
+    if (this.isActionDown('melee') || this.meleeQueued) {
+      buttons |= InputButton.MELEE;
+      this.meleeQueued = false;
+    }
+
     const weaponCmd: WeaponCommand = {
       switchTo: this.pendingSwitch,
       inspect: this.inspectQueued,
@@ -344,7 +353,11 @@ export class InputManager {
     if (!this.pointerLocked) return;
     e.preventDefault();
     if (Math.abs(e.deltaY) >= 4) {
-      this.pendingSwitch = this.currentWeapon === 'rifle' ? 'pistol' : 'rifle';
+      const order: WeaponId[] = ['rifle', 'pistol', 'knife'];
+      const idx = order.indexOf(this.currentWeapon);
+      const step = e.deltaY > 0 ? 1 : -1;
+      const next = order[(idx + step + order.length) % order.length]!;
+      this.pendingSwitch = next;
     }
   };
 
@@ -435,11 +448,17 @@ export class InputManager {
       if (e.code === this.settings.keybinds.inspect) {
         this.inspectQueued = true;
       }
+      if (e.code === this.settings.keybinds.melee) {
+        this.meleeQueued = true;
+      }
       if (e.code === this.settings.keybinds.slot1) {
         this.pendingSwitch = 'rifle';
       }
       if (e.code === this.settings.keybinds.slot2) {
         this.pendingSwitch = 'pistol';
+      }
+      if (e.code === this.settings.keybinds.slot3) {
+        this.pendingSwitch = 'knife';
       }
       if (e.code === this.settings.keybinds.crouch && this.settings.crouchMode === 'toggle') {
         this.crouchToggled = !this.crouchToggled;

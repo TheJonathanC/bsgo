@@ -205,6 +205,14 @@ export class EffectsManager {
     mesh.rotateZ(Math.random() * Math.PI * 2);
   }
 
+  clearDecals(): void {
+    for (const d of this.decals) {
+      this.scene.remove(d);
+    }
+    this.decals.length = 0;
+    this.decalCursor = 0;
+  }
+
   spawnImpact(point: THREE.Vector3, normal: THREE.Vector3, surface: SurfaceType, isDummy = false): void {
     const count = surface === 'metal' || isDummy ? 7 : 5;
     const color = isDummy

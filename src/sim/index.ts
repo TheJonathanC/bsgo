@@ -7,3 +7,4 @@ export * from './collision';
 export * from './movement';
 export * from './weapons';
 export * from './hitscan';
+export * from './mapgen/tacticalMap';

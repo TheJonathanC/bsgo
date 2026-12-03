@@ -27,6 +27,9 @@ export class SoundEngine {
   private hitBodyBuf: AudioBuffer | null = null;
   private hitHeadBuf: AudioBuffer | null = null;
   private killConfirmBuf: AudioBuffer | null = null;
+  private meleeSwingBuf: AudioBuffer | null = null;
+  private meleeBonkBuf: AudioBuffer | null = null;
+  private meleeSlashHitBuf: AudioBuffer | null = null;
   private footsteps: Record<SurfaceType, AudioBuffer[]> = {
     concrete: [],
     metal: [],
@@ -137,6 +140,18 @@ export class SoundEngine {
     this.playBuffer(this.killConfirmBuf, 0.58, 0.99, 1.01, 0.02);
   }
 
+  playMeleeSwing(heavy: boolean): void {
+    this.playBuffer(this.meleeSwingBuf, heavy ? 0.72 : 0.54, heavy ? 0.82 : 1.02, heavy ? 0.9 : 1.12);
+  }
+
+  playMeleeHit(isBonk: boolean, heavy: boolean): void {
+    if (isBonk) {
+      this.playBuffer(this.meleeBonkBuf, 0.95, 0.94, 1.05);
+    } else {
+      this.playBuffer(this.meleeSlashHitBuf, heavy ? 0.92 : 0.76, heavy ? 0.86 : 1.0, heavy ? 0.94 : 1.08);
+    }
+  }
+
   playFootstep(surface: SurfaceType): void {
     const bank = this.footsteps[surface];
     if (bank.length === 0) return;
@@ -178,6 +193,9 @@ export class SoundEngine {
     this.hitBodyBuf = this.synthHitBody(ctx, sr);
     this.hitHeadBuf = this.synthHitHead(ctx, sr);
     this.killConfirmBuf = this.synthKillConfirm(ctx, sr);
+    this.meleeSwingBuf = this.synthMeleeSwing(ctx, sr);
+    this.meleeBonkBuf = this.synthMeleeBonk(ctx, sr);
+    this.meleeSlashHitBuf = this.synthMeleeSlashHit(ctx, sr);
 
     const surfaces: SurfaceType[] = ['concrete', 'metal', 'wood', 'gravel', 'grass'];
     for (const s of surfaces) {
@@ -603,6 +621,81 @@ export class SoundEngine {
       phase += (Math.PI * 2 * (78 * Math.exp(-t * 22))) / sr;
       const env = Math.exp(-t * 48);
       d[i] = Math.tanh((lp * 0.8 + Math.sin(phase) * 0.65) * env);
+    }
+    return buf;
+  }
+
+  private synthMeleeSwing(ctx: AudioContext, sr: number): AudioBuffer {
+    const dur = 0.16;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    const rand = makePrng(701);
+    let lp = 0;
+    let hp = 0;
+    let prev = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const n = rand() * 2 - 1;
+      const cut = 0.06 + 0.36 * Math.sin(Math.min(1, t / dur) * Math.PI);
+      lp += (n - lp) * cut;
+      hp = 0.9 * (hp + lp - prev);
+      prev = lp;
+      const env = Math.sin(Math.min(1, t / dur) * Math.PI) * Math.exp(-t * 10);
+      d[i] = Math.tanh(hp * env * 1.9);
+    }
+    return buf;
+  }
+
+  private synthMeleeBonk(ctx: AudioContext, sr: number): AudioBuffer {
+    const dur = 0.15;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(2, len, sr);
+    const l = buf.getChannelData(0);
+    const r = buf.getChannelData(1);
+    const rand = makePrng(702);
+    let lp = 0;
+    let bodyPhase = 0;
+    let hollowPhase = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const n = rand() * 2 - 1;
+      // Weighty hollow "BONK / THWACK" impact (low sub + hollow wood/polymer knock + slap crack)
+      bodyPhase += (Math.PI * 2 * (130 * Math.exp(-t * 24) + 52)) / sr;
+      hollowPhase += (Math.PI * 2 * (340 * Math.exp(-t * 18) + 210)) / sr;
+      lp += (n - lp) * 0.25;
+      const crack = n * Math.exp(-t * 320) * 0.65;
+      const knock = (Math.sin(bodyPhase) * 0.7 + Math.sin(hollowPhase) * 0.42 + lp * 0.5) * Math.exp(-t * 42);
+      const s = Math.tanh((crack + knock) * 1.15);
+      l[i] = s;
+      r[i] = s;
+    }
+    return buf;
+  }
+
+  private synthMeleeSlashHit(ctx: AudioContext, sr: number): AudioBuffer {
+    const dur = 0.13;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(2, len, sr);
+    const l = buf.getChannelData(0);
+    const r = buf.getChannelData(1);
+    const rand = makePrng(703);
+    let lp = 0;
+    let hp = 0;
+    let prev = 0;
+    let thudPhase = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const n = rand() * 2 - 1;
+      lp += (n - lp) * 0.42;
+      hp = 0.86 * (hp + lp - prev);
+      prev = lp;
+      thudPhase += (Math.PI * 2 * (115 * Math.exp(-t * 32) + 45)) / sr;
+      const slice = hp * Math.exp(-t * 68) * 1.15;
+      const impact = Math.sin(thudPhase) * Math.exp(-t * 58) * 0.55;
+      const s = Math.tanh((slice + impact) * 1.05);
+      l[i] = s;
+      r[i] = s;
     }
     return buf;
   }

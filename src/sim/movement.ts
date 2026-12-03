@@ -494,7 +494,7 @@ export function stepPlayer(
     maxSpeed = Math.min(maxSpeed, tunables.walkSpeed);
   }
 
-  maxSpeed *= clamp(moveSpeedScale, 0.3, 1.0);
+  maxSpeed *= clamp(moveSpeedScale, 0.3, 1.25);
 
   if (landingPenaltyTimer > 0) {
     maxSpeed = Math.min(maxSpeed, tunables.runSpeed * tunables.landingSpeedRetention);
@@ -689,7 +689,6 @@ export function stepPlayer(
             walkableNz: downSweep.supportNy > 0.999 ? 0 : downSweep.nz,
             walkableSurface: downSweep.surface,
           };
-          stepOffsetVisual += startY - landedY;
           didStepUp = true;
         }
       }
@@ -740,12 +739,7 @@ export function stepPlayer(
     const snapDist = tunables.stepHeight + 0.04;
     const downSweep = sweepCapsule(x, y, z, 0, -snapDist, 0, height, radius, skinWidth, world);
     if (downSweep.hit && downSweep.supportNy >= minGroundNormalY) {
-      const snappedY = y - downSweep.fraction * snapDist;
-      const dropDelta = y - snappedY;
-      if (dropDelta > 0.03) {
-        stepOffsetVisual += dropDelta;
-      }
-      y = snappedY;
+      y = y - downSweep.fraction * snapDist;
       grounded = true;
       vy = 0;
       if (downSweep.supportNy > 0.999) {

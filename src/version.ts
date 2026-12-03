@@ -1,2 +1,2 @@
-export const APP_VERSION = 'v0.3.0';
-export const APP_BUILD_LABEL = 'Fast Feel · Realistic Guns · Audio v2';
+export const APP_VERSION = 'v0.4.0';
+export const APP_BUILD_LABEL = 'Melee & Knife · Smooth Stairs · Tactical Map';

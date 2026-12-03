@@ -584,6 +584,107 @@ function buildPistolRig(mats: ViewmodelMaterials, flashTex: THREE.CanvasTexture)
   };
 }
 
+/**
+ * Sleek hand-free Tactical Tanto Combat Knife:
+ * dark brushed carbon-steel blade, gleaming chrome beveled cutting edge,
+ * machined fuller groove, steel crossguard, stippled grip handle, and pommel ring.
+ */
+function buildKnifeRig(mats: ViewmodelMaterials): WeaponRig {
+  const root = new THREE.Group();
+
+  // Brushed titanium-steel blade material so the flat bevel catches bright specular highlights
+  const bladeTitanium = new THREE.MeshStandardMaterial({
+    color: 0xa2b0c2,
+    roughness: 0.24,
+    metalness: 0.84,
+  });
+  const guardGunmetal = new THREE.MeshStandardMaterial({
+    color: 0x3b4452,
+    roughness: 0.36,
+    metalness: 0.78,
+  });
+  const accentCollar = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    roughness: 0.32,
+    metalness: 0.65,
+  });
+
+  // Tanto blade body (brushed titanium steel)
+  const bladeShape = new THREE.Shape();
+  bladeShape.moveTo(0.0, -0.014);
+  bladeShape.lineTo(0.145, -0.014);
+  bladeShape.lineTo(0.205, 0.008); // sharp tanto tip
+  bladeShape.lineTo(0.168, 0.018); // spine bevel
+  bladeShape.lineTo(0.0, 0.018);
+  bladeShape.closePath();
+  root.add(extrudeSideProfile(bladeShape, 0.0042, 0.0009, bladeTitanium));
+
+  // Gleaming chrome razor cutting edge along lower & tanto front bevel
+  const edgeShape = new THREE.Shape();
+  edgeShape.moveTo(0.006, -0.0148);
+  edgeShape.lineTo(0.146, -0.0148);
+  edgeShape.lineTo(0.206, 0.008);
+  edgeShape.lineTo(0.142, -0.0055);
+  edgeShape.lineTo(0.006, -0.0065);
+  edgeShape.closePath();
+  root.add(extrudeSideProfile(edgeShape, 0.0048, 0.0005, mats.steelChrome));
+
+  // Machined fuller (dark recessed groove contrasting against titanium blade)
+  const fuller = new THREE.Mesh(new THREE.BoxGeometry(0.0064, 0.0042, 0.098), mats.receiverBlack);
+  fuller.position.set(0, 0.007, -0.07);
+  root.add(fuller);
+
+  // Machined steel tactical crossguard + cyan tactical collar trim
+  const guard = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.048, 0.012), guardGunmetal);
+  guard.position.set(0, 0.001, 0.005);
+  const collar = new THREE.Mesh(new THREE.BoxGeometry(0.019, 0.032, 0.0045), accentCollar);
+  collar.position.set(0, 0.001, 0.014);
+  root.add(guard, collar);
+
+  // Stippled ergonomic polymer handle with machined grip bands
+  const handleShape = new THREE.Shape();
+  handleShape.moveTo(-0.012, -0.013);
+  handleShape.lineTo(-0.118, -0.011);
+  handleShape.lineTo(-0.126, 0.0);
+  handleShape.lineTo(-0.118, 0.014);
+  handleShape.lineTo(-0.012, 0.014);
+  handleShape.closePath();
+  root.add(extrudeSideProfile(handleShape, 0.0165, 0.0022, mats.polymerGrip));
+
+  for (let i = 0; i < 4; i++) {
+    const band = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.029, 0.005), guardGunmetal);
+    band.position.set(0, 0.001, 0.032 + i * 0.022);
+    root.add(band);
+  }
+
+  // Brushed chrome tactical pommel ring
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.0155, 0.0036, 10, 18), mats.steelChrome);
+  ring.rotation.y = Math.PI / 2;
+  ring.position.set(0, -0.001, 0.137);
+  root.add(ring);
+
+  const dummyPart = new THREE.Object3D();
+  const flashGroup = new THREE.Group();
+  flashGroup.visible = false;
+  root.add(dummyPart, flashGroup);
+
+  return {
+    root,
+    slideOrBolt: dummyPart,
+    mag: dummyPart,
+    muzzlePoint: dummyPart,
+    ejectPoint: dummyPart,
+    flashGroup,
+    hipPos: new THREE.Vector3(0.165, -0.095, -0.34),
+    adsPos: new THREE.Vector3(0.165, -0.095, -0.34),
+    hipRot: new THREE.Euler(0.18, 0.34, 0.24),
+    adsRot: new THREE.Euler(0.18, 0.34, 0.24),
+    boltRestZ: 0,
+    boltBackZ: 0,
+    magRestPos: new THREE.Vector3(0, 0, 0),
+  };
+}
+
 function easeOutCubic(t: number): number {
   const c = clamp(t, 0, 1);
   return 1 - (1 - c) ** 3;
@@ -651,26 +752,35 @@ export class ViewmodelRenderer {
     sideStrip.position.set(3.5, 1.2, 0.5);
     sideStrip.rotation.y = -Math.PI / 2;
 
+    const leftStrip = new THREE.Mesh(
+      new THREE.PlaneGeometry(6, 2.4),
+      new THREE.MeshBasicMaterial({ color: 0xe2eeff, side: THREE.DoubleSide }),
+    );
+    leftStrip.position.set(-3.4, 1.4, 1.2);
+    leftStrip.rotation.y = Math.PI / 2;
+
     const warmKey = new THREE.Mesh(
       new THREE.SphereGeometry(0.9, 10, 10),
       new THREE.MeshBasicMaterial({ color: 0xfff3d6 }),
     );
     warmKey.position.set(-2.5, 2.5, 2.0);
-    envScene.add(skyStrip, sideStrip, warmKey);
+    envScene.add(skyStrip, sideStrip, leftStrip, warmKey);
 
     const envRT = pmrem.fromScene(envScene, 0.03);
     this.scene.environment = envRT.texture;
     pmrem.dispose();
 
-    // Crisp 3-point firearm lighting
-    const hemi = new THREE.HemisphereLight(0xdcebff, 0x353c48, 0.9);
-    const keyLight = new THREE.DirectionalLight(0xfff6e8, 1.75);
+    // Crisp 4-point firearm lighting (including front-left fill for right-handed viewmodels)
+    const hemi = new THREE.HemisphereLight(0xdcebff, 0x353c48, 0.95);
+    const keyLight = new THREE.DirectionalLight(0xfff6e8, 1.7);
     keyLight.position.set(1.6, 2.6, 1.4);
-    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.95);
+    const fillLight = new THREE.DirectionalLight(0xeef6ff, 1.15);
+    fillLight.position.set(-2.4, 1.8, 2.0);
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.9);
     rimLight.position.set(-2.2, 1.3, -1.6);
     this.flashLight = new THREE.PointLight(0xffb454, 0, 2.4);
     this.flashLight.position.set(0.12, -0.06, -0.8);
-    this.scene.add(hemi, keyLight, rimLight, this.flashLight);
+    this.scene.add(hemi, keyLight, fillLight, rimLight, this.flashLight);
 
     const { roughnessMap, bumpMap } = createBrushedMetalMaps();
     const stipple = createPolymerStippleMap();
@@ -743,10 +853,12 @@ export class ViewmodelRenderer {
     this.rigs = {
       rifle: buildRifleRig(mats, flashTex),
       pistol: buildPistolRig(mats, flashTex),
+      knife: buildKnifeRig(mats),
     };
 
-    this.scene.add(this.rigs.rifle.root, this.rigs.pistol.root);
+    this.scene.add(this.rigs.rifle.root, this.rigs.pistol.root, this.rigs.knife.root);
     this.rigs.pistol.root.visible = false;
+    this.rigs.knife.root.visible = false;
   }
 
   resize(aspect: number): void {
@@ -755,8 +867,8 @@ export class ViewmodelRenderer {
   }
 
   triggerFire(weaponId: WeaponId): void {
+    if (weaponId === 'knife') return;
     const isRifle = weaponId === 'rifle';
-    // Snappy kinetic fire kick
     this.kickZVel += isRifle ? 0.62 : 0.46;
     this.kickPitchVel += isRifle ? 0.68 : 1.02;
     this.kickRollVel += (Math.random() * 2 - 1) * (isRifle ? 0.48 : 0.36);
@@ -802,17 +914,19 @@ export class ViewmodelRenderer {
 
     this.rigs.rifle.root.visible = weapon.active === 'rifle';
     this.rigs.pistol.root.visible = weapon.active === 'pistol';
+    this.rigs.knife.root.visible = weapon.active === 'knife';
     const rig = this.rigs[weapon.active];
 
     if (this.flashFramesRemaining > 0) {
       this.flashFramesRemaining--;
       if (this.flashFramesRemaining === 0) {
-        rig.flashGroup.visible = false;
+        this.rigs.rifle.flashGroup.visible = false;
+        this.rigs.pistol.flashGroup.visible = false;
         this.flashLight.intensity = 0;
       }
     }
 
-    // Crisp critically damped fire kick spring (~95ms recovery)
+    // Crisp critically damped fire kick spring
     const omega = 34;
     const stepSpring = (p: number, v: number): [number, number] => {
       const a = -omega * omega * p - 2 * omega * v;
@@ -863,28 +977,117 @@ export class ViewmodelRenderer {
       offY -= e * 0.2;
       rotX -= e * 0.58;
       rotZ -= e * 0.22;
+      if (weapon.active === 'knife') {
+        rotX -= e * 1.4; // crisp knife flip-draw
+      }
     }
 
-    // Crisp inspect tilt (F)
+    // Inspect (F): firearm showcase tilt OR tactical knife 360° spin!
     if (weapon.inspectTimerSec > 0 && weapon.inspectDurationSec > 0) {
       const p = 1 - weapon.inspectTimerSec / weapon.inspectDurationSec;
       const env = Math.sin(p * Math.PI);
-      const tilt = Math.sin(p * Math.PI * 2);
-      offX -= env * 0.065;
-      offY += env * 0.04;
-      rotY += env * 0.58;
-      rotZ += env * 0.42 + tilt * 0.14;
+      if (weapon.active === 'knife') {
+        offX -= env * 0.08;
+        offY += env * 0.04;
+        rotX += easeInOutQuad(p) * Math.PI * 2;
+        rotZ += env * 0.35;
+      } else {
+        const tilt = Math.sin(p * Math.PI * 2);
+        offX -= env * 0.065;
+        offY += env * 0.04;
+        rotY += env * 0.58;
+        rotZ += env * 0.42 + tilt * 0.14;
+      }
     }
 
-    // Snappy kinetic reload sequence (fast cant -> whip mag out -> punchy mag slap -> bolt/slide snap)
-    rig.mag.position.copy(rig.magRestPos);
-    rig.mag.rotation.set(0, 0, 0);
+    // Melee animations: Gun Bonk (V), Knife Slash (LMB), Knife Heavy Stab (RMB)
+    if (weapon.meleeTimerSec > 0 && weapon.meleeDurationSec > 0 && weapon.meleeKind !== 'none') {
+      const p = 1 - weapon.meleeTimerSec / weapon.meleeDurationSec;
+
+      if (weapon.meleeKind === 'bonk') {
+        // Whatever gun is in hand winds up briefly then whips forward & across in a weighty BONK!
+        if (p < 0.18) {
+          const w = easeOutCubic(p / 0.18);
+          offX += w * 0.07;
+          offY += w * 0.05;
+          offZ += w * 0.06;
+          rotY -= w * 0.45;
+          rotZ -= w * 0.35;
+        } else if (p < 0.44) {
+          const s = easeOutCubic((p - 0.18) / 0.26);
+          offX += lerp(0.07, -0.24, s);
+          offY += lerp(0.05, -0.05, s);
+          offZ += lerp(0.06, -0.22, s);
+          rotX += lerp(0, -0.45, s);
+          rotY += lerp(-0.45, 0.95, s);
+          rotZ += lerp(-0.35, 0.72, s);
+        } else {
+          const r = 1 - easeInOutQuad((p - 0.44) / 0.56);
+          offX -= r * 0.24;
+          offY -= r * 0.05;
+          offZ -= r * 0.22;
+          rotX -= r * 0.45;
+          rotY += r * 0.95;
+          rotZ += r * 0.72;
+        }
+      } else if (weapon.meleeKind === 'slash') {
+        // Fast diagonal alternating knife slash
+        const dir = weapon.meleeComboFlip ? 1 : -1;
+        if (p < 0.28) {
+          const s = easeOutCubic(p / 0.28);
+          offX += dir * (-0.3 * s);
+          offY += lerp(0.04, -0.09, s);
+          offZ -= Math.sin(s * Math.PI) * 0.18;
+          rotY += dir * (1.25 * s);
+          rotZ += dir * (1.05 * s);
+          rotX -= s * 0.4;
+        } else {
+          const r = 1 - easeInOutQuad((p - 0.28) / 0.72);
+          offX += dir * (-0.3 * r);
+          offY -= r * 0.09;
+          rotY += dir * (1.25 * r);
+          rotZ += dir * (1.05 * r);
+          rotX -= r * 0.4;
+        }
+      } else {
+        // Heavy lunge knife stab (RMB)
+        if (p < 0.2) {
+          const w = easeOutCubic(p / 0.2);
+          offX += w * 0.04;
+          offY -= w * 0.04;
+          offZ += w * 0.09;
+          rotX -= w * 0.35;
+          rotZ -= w * 0.4;
+        } else if (p < 0.42) {
+          const s = easeOutCubic((p - 0.2) / 0.22);
+          offX += lerp(0.04, -0.14, s);
+          offY += lerp(-0.04, 0.06, s);
+          offZ += lerp(0.09, -0.32, s);
+          rotX += lerp(-0.35, 0.32, s);
+          rotY += lerp(0, 0.25, s);
+          rotZ += lerp(-0.4, 0.55, s);
+        } else {
+          const r = 1 - easeInOutQuad((p - 0.42) / 0.58);
+          offX -= r * 0.14;
+          offY += r * 0.06;
+          offZ -= r * 0.32;
+          rotX += r * 0.32;
+          rotY += r * 0.25;
+          rotZ += r * 0.55;
+        }
+      }
+    }
+
+    // Snappy kinetic reload sequence (firearms only)
+    if (weapon.active !== 'knife') {
+      rig.mag.position.copy(rig.magRestPos);
+      rig.mag.rotation.set(0, 0, 0);
+    }
 
     let reloadRackOffset = 0;
-    if (weapon.reloadTimerSec > 0 && weapon.reloadDurationSec > 0) {
+    if (weapon.active !== 'knife' && weapon.reloadTimerSec > 0 && weapon.reloadDurationSec > 0) {
       const p = 1 - weapon.reloadTimerSec / weapon.reloadDurationSec;
 
-      // Fast aggressive cant into reload posture and snappy return
       const cantIn = easeOutCubic(clamp(p / 0.14, 0, 1));
       const cantOut = 1 - easeOutCubic(clamp((p - 0.86) / 0.14, 0, 1));
       const cant = cantIn * cantOut;
@@ -894,27 +1097,23 @@ export class ViewmodelRenderer {
       rotX += cant * 0.18;
 
       if (p >= 0.12 && p < 0.38) {
-        // Fast mag pull-out
         const t = easeOutCubic((p - 0.12) / 0.26);
         rig.mag.position.y -= t * 0.3;
         rig.mag.position.z += t * 0.05;
         rig.mag.rotation.x = t * 0.35;
       } else if (p >= 0.38 && p < 0.64) {
-        // Crisp mag slap back in
         const t = 1 - easeOutCubic((p - 0.38) / 0.26);
         rig.mag.position.y -= t * 0.3;
         rig.mag.position.z += t * 0.05;
         rig.mag.rotation.x = t * 0.35;
       }
 
-      // Kinetic upward bump right when mag clicks home (~0.62..0.72)
       if (p >= 0.6 && p < 0.72) {
         const slap = Math.sin(((p - 0.6) / 0.12) * Math.PI);
         offY += slap * 0.022;
         rotX += slap * 0.09;
       }
 
-      // Snappy bolt rack / slide release on empty reload
       if (weapon.reloadWasEmpty && p >= 0.72 && p < 0.92) {
         const t = Math.sin(((p - 0.72) / 0.2) * Math.PI);
         reloadRackOffset = t * (rig.boltBackZ - rig.boltRestZ);
@@ -924,20 +1123,22 @@ export class ViewmodelRenderer {
     }
 
     // Slide / bolt blowback cycle + Glock slide lock on empty
-    let blowbackOffset = 0;
-    if (this.blowbackTimer > 0) {
-      this.blowbackTimer = Math.max(0, this.blowbackTimer - safeDt);
-      const frac = this.blowbackTimer / Math.max(0.01, this.blowbackDuration);
-      blowbackOffset = Math.sin(frac * Math.PI) * (rig.boltBackZ - rig.boltRestZ);
-    }
-    const emptyLock =
-      weapon.active === 'pistol' &&
-      weapon.slots.pistol.ammoInMag === 0 &&
-      weapon.reloadTimerSec <= 0
-        ? (rig.boltBackZ - rig.boltRestZ) * 0.88
-        : 0;
+    if (weapon.active !== 'knife') {
+      let blowbackOffset = 0;
+      if (this.blowbackTimer > 0) {
+        this.blowbackTimer = Math.max(0, this.blowbackTimer - safeDt);
+        const frac = this.blowbackTimer / Math.max(0.01, this.blowbackDuration);
+        blowbackOffset = Math.sin(frac * Math.PI) * (rig.boltBackZ - rig.boltRestZ);
+      }
+      const emptyLock =
+        weapon.active === 'pistol' &&
+        weapon.slots.pistol.ammoInMag === 0 &&
+        weapon.reloadTimerSec <= 0
+          ? (rig.boltBackZ - rig.boltRestZ) * 0.88
+          : 0;
 
-    rig.slideOrBolt.position.z = rig.boltRestZ + Math.max(blowbackOffset, reloadRackOffset, emptyLock);
+      rig.slideOrBolt.position.z = rig.boltRestZ + Math.max(blowbackOffset, reloadRackOffset, emptyLock);
+    }
 
     rig.root.position.set(posX + offX, posY + offY, posZ + offZ);
     rig.root.rotation.set(rotX, rotY, rotZ);
