@@ -1,4 +1,4 @@
-import { checkRateLimit, jsonResponse } from './_store';
+import { checkRateLimit, jsonResponse } from './_store.js';
 
 interface IceServerEntry {
   urls: string | string[];
@@ -17,8 +17,12 @@ const DEFAULT_STUN_SERVERS: IceServerEntry[] = [
  * when CLOUDFLARE_TURN_KEY_ID and CLOUDFLARE_TURN_API_TOKEN are configured.
  */
 export async function GET(request: Request): Promise<Response> {
-  const rl = await checkRateLimit(request, 'turn', 15, 600);
-  if (!rl.allowed) return jsonResponse({ error: 'Rate limit exceeded.' }, 429);
+  try {
+    const rl = await checkRateLimit(request, 'turn', 15, 600);
+    if (!rl.allowed) return jsonResponse({ error: 'Rate limit exceeded.' }, 429);
+  } catch {
+    return jsonResponse({ iceServers: DEFAULT_STUN_SERVERS, turnEnabled: false });
+  }
 
   const keyId = process.env.CLOUDFLARE_TURN_KEY_ID;
   const apiToken = process.env.CLOUDFLARE_TURN_API_TOKEN;

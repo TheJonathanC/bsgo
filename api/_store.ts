@@ -67,7 +67,8 @@ async function redisCmd<T = unknown>(command: Array<string | number>): Promise<T
     body: JSON.stringify(command),
   });
   if (!res.ok) {
-    throw new Error(`Upstash Redis error: ${res.status}`);
+    const detail = await res.text().catch(() => '');
+    throw new Error(`Upstash Redis error ${res.status}: ${detail.slice(0, 140)}`);
   }
   const data = (await res.json()) as { result?: T; error?: string };
   if (data.error) throw new Error(`Upstash Redis command error: ${data.error}`);
