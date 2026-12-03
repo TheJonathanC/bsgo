@@ -161,6 +161,201 @@ canvas {
   opacity: 1;
 }
 
+/* Version badge */
+.hud-version {
+  position: fixed;
+  top: 14px;
+  left: 16px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: rgba(243, 247, 255, 0.72);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.75);
+  pointer-events: none;
+  z-index: 15;
+}
+
+/* Bottom-right Weapon & Ammo HUD */
+.hud-weapon {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  min-width: 196px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: rgba(13, 18, 28, 0.48);
+  backdrop-filter: blur(6px);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75);
+  pointer-events: none;
+  z-index: 15;
+}
+
+.hud-weapon-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 4px;
+}
+
+.hud-weapon-name {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: #93c5fd;
+}
+
+.hud-weapon-slots {
+  display: flex;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.hud-slot {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(203, 218, 238, 0.6);
+}
+
+.hud-slot.active {
+  background: rgba(59, 130, 246, 0.35);
+  color: #ffffff;
+  border: 1px solid rgba(147, 197, 253, 0.5);
+}
+
+.hud-ammo-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-ammo-mag {
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 1;
+  color: #ffffff;
+}
+
+.hud-ammo-mag.low {
+  color: #f87171;
+}
+
+.hud-ammo-reserve {
+  font-size: 14px;
+  font-weight: 600;
+  color: rgba(203, 218, 238, 0.72);
+}
+
+.hud-reload-track {
+  margin-top: 6px;
+  height: 3px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 0.1s ease;
+}
+
+.hud-reload-track.active {
+  opacity: 1;
+}
+
+.hud-reload-fill {
+  height: 100%;
+  width: 0%;
+  background: #60a5fa;
+}
+
+/* Crosshair Hitmarker */
+.hitmarker {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 28px;
+  height: 28px;
+  transform: translate(-50%, -50%) scale(0.8);
+  pointer-events: none;
+  opacity: 0;
+  z-index: 12;
+  transition: opacity 0.11s ease, transform 0.08s ease;
+}
+
+.hitmarker.visible {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+}
+
+.hitmarker.kill {
+  transform: translate(-50%, -50%) scale(1.22);
+}
+
+.hm-tick {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 8px;
+  height: 2px;
+  background: #ffffff;
+  box-shadow: 0 0 3px rgba(0, 0, 0, 0.85);
+  transform-origin: center;
+}
+
+.hitmarker.headshot .hm-tick {
+  background: #ff4d4f;
+  box-shadow: 0 0 6px rgba(255, 77, 79, 0.75);
+}
+
+.hm-tl { transform: translate(-11px, -8px) rotate(45deg); }
+.hm-tr { transform: translate(3px, -8px) rotate(-45deg); }
+.hm-bl { transform: translate(-11px, 6px) rotate(-45deg); }
+.hm-br { transform: translate(3px, 6px) rotate(45deg); }
+
+/* Floating damage numbers */
+.damage-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 14;
+}
+
+.damage-num {
+  position: absolute;
+  font-size: 16px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #ffffff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+  transform: translate(-50%, -50%);
+  animation: dmgFloat 0.65s ease-out forwards;
+}
+
+.damage-num.headshot {
+  font-size: 20px;
+  color: #ff5b5e;
+  text-shadow: 0 0 8px rgba(255, 77, 79, 0.65), 0 1px 3px rgba(0, 0, 0, 0.95);
+}
+
+.damage-num.kill {
+  color: #fbbf24;
+}
+
+@keyframes dmgFloat {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.15);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -140%) scale(0.92);
+  }
+}
+
 /* Click-to-play / Pause overlay */
 .pause-overlay {
   position: fixed;

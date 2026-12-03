@@ -1,4 +1,5 @@
-import { MovementTunables, PlayerState, len2 } from '../../sim';
+import { HitZone, MovementTunables, PlayerState, WEAPONS, WeaponState, len2 } from '../../sim';
+import { APP_BUILD_LABEL, APP_VERSION } from '../../version';
 import { ClientSettings, formatKeyCode } from '../settings';
 
 export interface HudCallbacks {
@@ -17,21 +18,34 @@ export class Hud {
   private readonly chRight: HTMLDivElement;
   private readonly chDot: HTMLDivElement;
 
+  private readonly hitmarkerEl: HTMLDivElement;
+  private readonly damageLayerEl: HTMLDivElement;
+
   private readonly speedValEl: HTMLDivElement;
   private readonly stanceValEl: HTMLDivElement;
   private readonly surfaceValEl: HTMLDivElement;
   private readonly accuracyPillEl: HTMLDivElement;
   private readonly counterStrafeToastEl: HTMLDivElement;
+
+  private readonly weaponNameEl: HTMLDivElement;
+  private readonly slot1El: HTMLSpanElement;
+  private readonly slot2El: HTMLSpanElement;
+  private readonly ammoMagEl: HTMLSpanElement;
+  private readonly ammoResEl: HTMLSpanElement;
+  private readonly reloadTrackEl: HTMLDivElement;
+  private readonly reloadFillEl: HTMLDivElement;
+
   private readonly pauseOverlayEl: HTMLDivElement;
   private readonly controlsSummaryEl: HTMLDivElement;
 
   private settings: ClientSettings;
 
-  // Counter-strafe stop-time tracker (measures real ms from direction reversal to <= accurate threshold)
+  // Counter-strafe stop-time tracker
   private prevVelX = 0;
   private prevVelZ = 0;
   private brakingStartMs: number | null = null;
   private toastHideTimer: number | null = null;
+  private hitmarkerHideTimer: number | null = null;
 
   constructor(root: HTMLElement, settings: ClientSettings, callbacks: HudCallbacks) {
     this.settings = settings;
@@ -46,6 +60,25 @@ export class Hud {
     this.chDot = this.makeChPart('ch-dot');
     this.crosshairEl.append(this.chTop, this.chBottom, this.chLeft, this.chRight, this.chDot);
 
+    // Hitmarker
+    this.hitmarkerEl = document.createElement('div');
+    this.hitmarkerEl.className = 'hitmarker';
+    this.hitmarkerEl.innerHTML = `
+      <span class="hm-tick hm-tl"></span>
+      <span class="hm-tick hm-tr"></span>
+      <span class="hm-tick hm-bl"></span>
+      <span class="hm-tick hm-br"></span>
+    `;
+
+    // Damage numbers layer
+    this.damageLayerEl = document.createElement('div');
+    this.damageLayerEl.className = 'damage-layer';
+
+    // Top-left version watermark
+    const versionEl = document.createElement('div');
+    versionEl.className = 'hud-version';
+    versionEl.textContent = `BSGO ${APP_VERSION}`;
+
     // Top-right hotkey hints
     const corners = document.createElement('div');
     corners.className = 'hud-corners';
@@ -59,7 +92,7 @@ export class Hud {
     this.counterStrafeToastEl = document.createElement('div');
     this.counterStrafeToastEl.className = 'counter-strafe-toast';
 
-    // Bottom minimal movement telemetry strip
+    // Bottom-center minimal movement telemetry strip
     const bottom = document.createElement('div');
     bottom.className = 'hud-bottom';
 
@@ -108,6 +141,45 @@ export class Hud {
 
     bottom.append(speedMetric, div1, this.accuracyPillEl, div2, stanceMetric, div3, surfaceMetric);
 
+    // Bottom-right Weapon & Ammo card
+    const weaponCard = document.createElement('div');
+    weaponCard.className = 'hud-weapon';
+
+    const wTop = document.createElement('div');
+    wTop.className = 'hud-weapon-top';
+    this.weaponNameEl = document.createElement('div');
+    this.weaponNameEl.className = 'hud-weapon-name';
+    this.weaponNameEl.textContent = 'AK-VANDAL';
+
+    const slots = document.createElement('div');
+    slots.className = 'hud-weapon-slots';
+    this.slot1El = document.createElement('span');
+    this.slot1El.className = 'hud-slot active';
+    this.slot1El.textContent = '1';
+    this.slot2El = document.createElement('span');
+    this.slot2El.className = 'hud-slot';
+    this.slot2El.textContent = '2';
+    slots.append(this.slot1El, this.slot2El);
+    wTop.append(this.weaponNameEl, slots);
+
+    const ammoRow = document.createElement('div');
+    ammoRow.className = 'hud-ammo-row';
+    this.ammoMagEl = document.createElement('span');
+    this.ammoMagEl.className = 'hud-ammo-mag';
+    this.ammoMagEl.textContent = '30';
+    this.ammoResEl = document.createElement('span');
+    this.ammoResEl.className = 'hud-ammo-reserve';
+    this.ammoResEl.textContent = '/ 90';
+    ammoRow.append(this.ammoMagEl, this.ammoResEl);
+
+    this.reloadTrackEl = document.createElement('div');
+    this.reloadTrackEl.className = 'hud-reload-track';
+    this.reloadFillEl = document.createElement('div');
+    this.reloadFillEl.className = 'hud-reload-fill';
+    this.reloadTrackEl.appendChild(this.reloadFillEl);
+
+    weaponCard.append(wTop, ammoRow, this.reloadTrackEl);
+
     // Pause / Click-to-play overlay
     this.pauseOverlayEl = document.createElement('div');
     this.pauseOverlayEl.className = 'pause-overlay';
@@ -115,11 +187,11 @@ export class Hud {
     const card = document.createElement('div');
     card.className = 'pause-card';
     card.innerHTML = `
-      <div class="pause-badge">Phase 1 · Movement Test Gym</div>
+      <div class="pause-badge">${APP_VERSION} · ${APP_BUILD_LABEL}</div>
       <h1 class="pause-title">BSGO — Bean FPS</h1>
       <p class="pause-sub">
-        64 Hz deterministic movement sandbox. Test counter-strafing, midair strafing,
-        stairs &amp; curbs, 46° ramp limits, crouch-jumps, low ceilings, and Q/E leaning.
+        AK-Vandal &amp; Glock-17 with 64 Hz hitscan, learnable recoil patterns, procedural viewmodels,
+        synthesized audio, and interactive bean dummies in the center firing range.
       </p>
     `;
 
@@ -169,9 +241,13 @@ export class Hud {
 
     root.append(
       this.crosshairEl,
+      this.hitmarkerEl,
+      this.damageLayerEl,
+      versionEl,
       corners,
       this.counterStrafeToastEl,
       bottom,
+      weaponCard,
       this.pauseOverlayEl,
     );
 
@@ -186,13 +262,13 @@ export class Hud {
 
   applySettings(settings: ClientSettings): void {
     this.settings = settings;
-    this.updateCrosshair(0, true);
+    this.updateCrosshair(0.25, true, 0);
     const kb = settings.keybinds;
     this.controlsSummaryEl.innerHTML = `
-      <div><strong>${formatKeyCode(kb.forward)}${formatKeyCode(kb.left)}${formatKeyCode(kb.backward)}${formatKeyCode(kb.right)}</strong> Move</div>
-      <div><strong>${formatKeyCode(kb.jump)}</strong> Jump</div>
-      <div><strong>${formatKeyCode(kb.crouch)}</strong> Crouch (${settings.crouchMode})</div>
-      <div><strong>${formatKeyCode(kb.walk)}</strong> Walk (silent)</div>
+      <div><strong>LMB / RMB</strong> Fire / ADS</div>
+      <div><strong>${formatKeyCode(kb.slot1)} / ${formatKeyCode(kb.slot2)} / Wheel</strong> Guns</div>
+      <div><strong>${formatKeyCode(kb.reload)} / ${formatKeyCode(kb.inspect)}</strong> Reload / Inspect</div>
+      <div><strong>${formatKeyCode(kb.crouch)} / ${formatKeyCode(kb.walk)}</strong> Crouch / Walk</div>
       <div><strong>${formatKeyCode(kb.leanLeft)} / ${formatKeyCode(kb.leanRight)}</strong> Lean (${settings.leanMode})</div>
       <div><strong>${formatKeyCode(kb.resetPos)}</strong> Reset Spawn</div>
     `;
@@ -202,7 +278,34 @@ export class Hud {
     this.pauseOverlayEl.classList.toggle('hidden', !paused);
   }
 
-  update(state: PlayerState, tunables: MovementTunables, nowMs: number): void {
+  triggerHitmarker(zone: HitZone, killed: boolean): void {
+    this.hitmarkerEl.classList.remove('visible', 'headshot', 'kill');
+    // Force reflow so rapid shots re-pop crisply
+    void this.hitmarkerEl.offsetWidth;
+    this.hitmarkerEl.classList.add('visible');
+    if (zone === 'head') this.hitmarkerEl.classList.add('headshot');
+    if (killed) this.hitmarkerEl.classList.add('kill');
+
+    if (this.hitmarkerHideTimer !== null) window.clearTimeout(this.hitmarkerHideTimer);
+    this.hitmarkerHideTimer = window.setTimeout(() => {
+      this.hitmarkerEl.classList.remove('visible', 'headshot', 'kill');
+    }, killed ? 190 : 120);
+  }
+
+  spawnDamageNumber(screenX: number, screenY: number, damage: number, zone: HitZone, killed: boolean): void {
+    const el = document.createElement('div');
+    el.className = 'damage-num';
+    if (zone === 'head') el.classList.add('headshot');
+    if (killed) el.classList.add('kill');
+    el.textContent = zone === 'head' ? `-${damage} HS` : `-${damage}`;
+    const jitterX = (Math.random() - 0.5) * 18;
+    el.style.left = `${screenX + jitterX}px`;
+    el.style.top = `${screenY - 12}px`;
+    this.damageLayerEl.appendChild(el);
+    window.setTimeout(() => el.remove(), 660);
+  }
+
+  update(state: PlayerState, weapon: WeaponState, tunables: MovementTunables, nowMs: number): void {
     const hSpeed = len2(state.vx, state.vz);
     this.speedValEl.textContent = hSpeed.toFixed(2);
 
@@ -216,6 +319,8 @@ export class Hud {
     else if (state.crouchFraction > 0.3) stance = 'CROUCH';
     else if (Math.abs(state.leanEffective) > 0.1) {
       stance = state.leanEffective > 0 ? 'LEAN R' : 'LEAN L';
+    } else if (weapon.adsFraction > 0.5) {
+      stance = 'ADS';
     } else if (hSpeed > 0.2 && hSpeed <= tunables.walkSpeed + 0.15) {
       stance = 'WALK';
     } else if (hSpeed > tunables.walkSpeed + 0.15) {
@@ -224,13 +329,34 @@ export class Hud {
     this.stanceValEl.textContent = stance;
     this.surfaceValEl.textContent = state.groundSurface.toUpperCase();
 
-    // Dynamic crosshair spread preview
-    const spreadFrac = !state.grounded
-      ? 1.6
-      : Math.min(1, Math.max(0, (hSpeed - tunables.accurateSpeedThreshold) / tunables.runSpeed));
-    this.updateCrosshair(spreadFrac, isAccurate);
+    // Weapon & ammo HUD
+    const spec = WEAPONS[weapon.active];
+    const slot = weapon.slots[weapon.active];
+    this.weaponNameEl.textContent =
+      weapon.reloadTimerSec > 0
+        ? 'RELOADING...'
+        : weapon.equipTimerSec > 0
+          ? 'EQUIPPING...'
+          : spec.name;
+    this.slot1El.classList.toggle('active', weapon.active === 'rifle');
+    this.slot2El.classList.toggle('active', weapon.active === 'pistol');
+    this.ammoMagEl.textContent = String(slot.ammoInMag);
+    this.ammoMagEl.classList.toggle('low', slot.ammoInMag <= Math.ceil(spec.magSize * 0.22));
+    this.ammoResEl.textContent = `/ ${slot.reserveAmmo}`;
 
-    // Measure counter-strafe stop time when rapidly braking from > 5.0 m/s to <= accurate threshold
+    if (weapon.reloadTimerSec > 0 && weapon.reloadDurationSec > 0) {
+      const pct = Math.min(100, Math.max(0, (1 - weapon.reloadTimerSec / weapon.reloadDurationSec) * 100));
+      this.reloadTrackEl.classList.add('active');
+      this.reloadFillEl.style.width = `${pct.toFixed(1)}%`;
+    } else {
+      this.reloadTrackEl.classList.remove('active');
+      this.reloadFillEl.style.width = '0%';
+    }
+
+    // Dynamic crosshair driven directly by actual weapon spread degrees
+    this.updateCrosshair(weapon.currentSpreadDeg, isAccurate, weapon.adsFraction);
+
+    // Counter-strafe stop-time toast
     const prevSpeed = len2(this.prevVelX, this.prevVelZ);
     const accel = (hSpeed - prevSpeed) * 60;
     if (state.grounded && prevSpeed > 5.2 && accel < -25 && this.brakingStartMs === null) {
@@ -260,9 +386,13 @@ export class Hud {
     }, 1100);
   }
 
-  private updateCrosshair(spreadFrac: number, isAccurate: boolean): void {
+  private updateCrosshair(spreadDeg: number, isAccurate: boolean, adsFraction: number): void {
     const ch = this.settings.crosshair;
-    const dynGap = ch.dynamicMovement ? Math.round(spreadFrac * 18) : 0;
+    // Fade crosshair subtly during full ADS so iron sights stay crystal clear
+    this.crosshairEl.style.opacity = String(1 - adsFraction * 0.65);
+
+    const extraDeg = Math.max(0, spreadDeg - 0.3);
+    const dynGap = ch.dynamicMovement ? Math.min(34, Math.round(extraDeg * 4.2)) : 0;
     const gap = ch.gap + dynGap;
     const len = ch.length;
     const thick = ch.thickness;

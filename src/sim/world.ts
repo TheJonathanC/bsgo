@@ -446,10 +446,24 @@ export function createTestBoxMap(): World {
   }
   b.addMarker(0, 1.8, 9.0, 'FOOTSTEP SURFACES', 'Concrete · Metal · Wood · Gravel · Grass');
 
-  // --- 2. Central Counter-Strafe Reference Pillars ---
-  b.addBoxCenter(-4.5, 0, -6.0, 0.9, 2.6, 0.9, 'concrete', C_ACCENT_BLUE, 'strafe-pillar-l');
-  b.addBoxCenter(4.5, 0, -6.0, 0.9, 2.6, 0.9, 'concrete', C_ACCENT_BLUE, 'strafe-pillar-r');
-  b.addMarker(0, 3.0, -6.0, 'COUNTER-STRAFE LANE', '9.0 m lane · tap opposite key to stop in ~80 ms');
+  // --- 2. Central Counter-Strafe & Firing Range Lane (z = -6..-35) ---
+  b.addBoxCenter(-4.8, 0, -6.0, 0.9, 2.6, 0.9, 'concrete', C_ACCENT_BLUE, 'strafe-pillar-l');
+  b.addBoxCenter(5.8, 0, -6.0, 0.9, 2.6, 0.9, 'concrete', C_ACCENT_BLUE, 'strafe-pillar-r');
+  b.addMarker(0.5, 3.2, -6.0, 'FIRING RANGE', '1: AK-Vandal · 2: Glock-17 · RMB: ADS · R: Reload');
+
+  // Firing-line distance floor strips (10m, 20m, 28m from z = -6 firing line)
+  b.addAabb(-4.5, 0, -6.15, 5.5, 0.012, -5.85, 'concrete', C_ACCENT_ORANGE, 'range-line-0m');
+  b.addAabb(-4.5, 0, -16.12, 5.5, 0.012, -15.88, 'concrete', C_ACCENT_BLUE, 'range-line-10m');
+  b.addAabb(-4.5, 0, -26.12, 5.5, 0.012, -25.88, 'concrete', C_ACCENT_BLUE, 'range-line-20m');
+  b.addAabb(-4.5, 0, -33.62, 5.5, 0.012, -33.38, 'concrete', C_ACCENT_BLUE, 'range-line-28m');
+
+  // Dedicated high-contrast Recoil Spray Wall (~11.5m from firing line)
+  b.addBoxCenter(-5.3, 0, -17.5, 3.4, 3.2, 0.35, 'concrete', 0xdce2ea, 'spray-wall');
+  b.addMarker(-5.3, 3.7, -17.5, 'SPRAY PATTERN WALL', 'Spray 30 AK rounds · bullet holes stay painted');
+
+  // Head-glitch cover box in front of the 15m dummy at (5.2, -20.6)
+  b.addBoxCenter(5.2, 0, -19.2, 1.8, 1.32, 0.7, 'wood', C_WOOD, 'range-headglitch-cover');
+  b.addMarker(5.2, 2.5, -19.2, 'HEAD-GLITCH COVER', '15m · head hitbox exposed');
 
   // --- 3. Ramp & Slope Lab (North-West: x = -28..-8, z = -28..-14) ---
   // All ramps climb toward -Z (yaw = 0) onto a landing platform (or back wall)

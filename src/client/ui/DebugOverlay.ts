@@ -1,4 +1,5 @@
-import { PlayerState, TICK_RATE, len2, radToDeg } from '../../sim';
+import { PlayerState, TICK_RATE, WeaponState, len2, radToDeg } from '../../sim';
+import { APP_VERSION } from '../../version';
 import { RenderStats } from '../render/SceneRenderer';
 
 export interface DebugFrameInfo {
@@ -7,6 +8,7 @@ export interface DebugFrameInfo {
   rawMouse: boolean;
   renderStats: RenderStats;
   state: PlayerState;
+  weapon: WeaponState;
   aimDistance: number | null;
 }
 
@@ -31,7 +33,7 @@ export class DebugOverlay {
     const header = document.createElement('div');
     header.className = 'debug-header';
     const title = document.createElement('span');
-    title.textContent = 'PERF / SIM (F3)';
+    title.textContent = `PERF / SIM (F3) · ${APP_VERSION}`;
     this.fpsLabelEl = document.createElement('span');
     this.fpsLabelEl.textContent = '-- FPS';
     header.append(title, this.fpsLabelEl);
@@ -70,7 +72,6 @@ export class DebugOverlay {
     if (nowMs - this.lastTextUpdateMs < 70) return;
     this.lastTextUpdateMs = nowMs;
 
-    // Compute avg & 99th percentile frame time
     let sum = 0;
     let count = 0;
     let maxMs = 0;
@@ -99,6 +100,7 @@ export class DebugOverlay {
       ['Speed (horiz / vy)', `${hSpeed.toFixed(2)} / ${s.vy.toFixed(2)} m/s`],
       ['Ground / slope', `${s.grounded ? s.groundSurface : 'air'} (${slopeDeg.toFixed(1)}°)`],
       ['Crouch / lean', `${(s.crouchFraction * 100).toFixed(0)}% / ${(s.leanEffective * 100).toFixed(0)}%`],
+      ['Spread / recoil', `${info.weapon.currentSpreadDeg.toFixed(2)}° / #${info.weapon.recoilProgress.toFixed(1)}`],
       ['Aim ray dist', info.aimDistance !== null ? `${info.aimDistance.toFixed(2)} m` : '—'],
     ];
 

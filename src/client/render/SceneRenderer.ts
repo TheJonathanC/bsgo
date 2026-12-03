@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  BeanDummy,
   CameraPose,
   Collider,
   MapMarker,
@@ -15,6 +16,19 @@ export interface RenderStats {
   triangles: number;
 }
 
+interface DummyVisual {
+  id: number;
+  group: THREE.Group;
+  bodyMesh: THREE.Mesh;
+  bodyMat: THREE.MeshStandardMaterial;
+  headMat: THREE.MeshStandardMaterial;
+  baseColor: THREE.Color;
+  hpCanvas: HTMLCanvasElement;
+  hpCtx: CanvasRenderingContext2D;
+  hpTex: THREE.CanvasTexture;
+  lastHp: number;
+}
+
 function createSurfaceTexture(surface: SurfaceType): THREE.CanvasTexture {
   const size = 256;
   const canvas = document.createElement('canvas');
@@ -26,7 +40,6 @@ function createSurfaceTexture(surface: SurfaceType): THREE.CanvasTexture {
     ctx.fillStyle = '#d4d8df';
     ctx.fillRect(0, 0, size, size);
 
-    // Subtle concrete grain
     for (let i = 0; i < 1800; i++) {
       const x = (i * 73) % size;
       const y = ((i * 197) ^ (i * 13)) % size;
@@ -35,7 +48,6 @@ function createSurfaceTexture(surface: SurfaceType): THREE.CanvasTexture {
       ctx.fillRect(x, y, 2, 2);
     }
 
-    // 1 m tile border & half-meter subdivision
     ctx.strokeStyle = 'rgba(15, 22, 34, 0.24)';
     ctx.lineWidth = 3;
     ctx.strokeRect(1.5, 1.5, size - 3, size - 3);
@@ -52,13 +64,11 @@ function createSurfaceTexture(surface: SurfaceType): THREE.CanvasTexture {
     ctx.fillStyle = '#c8d2dc';
     ctx.fillRect(0, 0, size, size);
 
-    // Brushed horizontal streaks
     for (let y = 0; y < size; y += 2) {
       ctx.fillStyle = y % 4 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(15,25,35,0.06)';
       ctx.fillRect(0, y, size, 1);
     }
 
-    // Diamond-plate ticks
     ctx.fillStyle = 'rgba(255,255,255,0.16)';
     for (let y = 16; y < size; y += 32) {
       for (let x = 16; x < size; x += 32) {
@@ -88,7 +98,6 @@ function createSurfaceTexture(surface: SurfaceType): THREE.CanvasTexture {
       ctx.lineTo(size, y0);
       ctx.stroke();
 
-      // Subtle grain lines
       ctx.strokeStyle = 'rgba(60,35,15,0.08)';
       ctx.lineWidth = 1;
       for (let g = 8; g < plankH; g += 10) {
@@ -114,7 +123,6 @@ function createSurfaceTexture(surface: SurfaceType): THREE.CanvasTexture {
       ctx.fillRect(x, y, r, r);
     }
   } else {
-    // grass
     ctx.fillStyle = '#b9ccb2';
     ctx.fillRect(0, 0, size, size);
     for (let i = 0; i < 2200; i++) {
@@ -128,6 +136,61 @@ function createSurfaceTexture(surface: SurfaceType): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+function createSprayBoardTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+
+  ctx.fillStyle = '#e6ebf2';
+  ctx.fillRect(0, 0, size, size);
+
+  // Clean calibration grid
+  ctx.strokeStyle = 'rgba(30, 41, 59, 0.14)';
+  ctx.lineWidth = 2;
+  for (let i = 0; i <= size; i += 64) {
+    ctx.beginPath();
+    ctx.moveTo(i, 0);
+    ctx.lineTo(i, size);
+    ctx.moveTo(0, i);
+    ctx.lineTo(size, i);
+    ctx.stroke();
+  }
+
+  // Bullseye rings positioned around chest/head height (lower-middle so upward spray fits!)
+  const cx = size * 0.5;
+  const cy = size * 0.62;
+  const radii = [125, 85, 48, 18];
+  const colors = ['rgba(59,130,246,0.22)', 'rgba(59,130,246,0.34)', 'rgba(239,68,68,0.45)', '#ef4444'];
+  for (let i = 0; i < radii.length; i++) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, radii[i]!, 0, Math.PI * 2);
+    ctx.strokeStyle = colors[i]!;
+    ctx.lineWidth = i === 3 ? 6 : 4;
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#ef4444';
+  ctx.beginPath();
+  ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crosshairs
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.35)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(cx - 150, cy);
+  ctx.lineTo(cx + 150, cy);
+  ctx.moveTo(cx, cy - 220);
+  ctx.lineTo(cx, cy + 150);
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
   return tex;
@@ -182,7 +245,6 @@ function createMarkerSprite(marker: MapMarker): THREE.Sprite {
   canvas.height = 128;
   const ctx = canvas.getContext('2d')!;
 
-  // Clean dark translucent badge
   ctx.fillStyle = 'rgba(13, 18, 28, 0.78)';
   ctx.beginPath();
   ctx.roundRect(12, 16, 488, 96, 14);
@@ -195,13 +257,13 @@ function createMarkerSprite(marker: MapMarker): THREE.Sprite {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#f3f7ff';
-  ctx.font = '700 32px Inter, system-ui, -apple-system, sans-serif';
-  ctx.fillText(marker.title, 256, marker.subtitle ? 50 : 64);
+  ctx.font = '700 28px Inter, system-ui, -apple-system, sans-serif';
+  ctx.fillText(marker.title, 256, marker.subtitle ? 48 : 64, 456);
 
   if (marker.subtitle) {
     ctx.fillStyle = '#9bb2cc';
-    ctx.font = '500 20px Inter, system-ui, -apple-system, sans-serif';
-    ctx.fillText(marker.subtitle, 256, 86);
+    ctx.font = '500 18px Inter, system-ui, -apple-system, sans-serif';
+    ctx.fillText(marker.subtitle, 256, 86, 456);
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -214,16 +276,12 @@ function createMarkerSprite(marker: MapMarker): THREE.Sprite {
   });
   const sprite = new THREE.Sprite(mat);
   sprite.position.set(marker.x, marker.y, marker.z);
-  sprite.scale.set(3.2, 0.8, 1);
+  sprite.scale.set(3.4, 0.85, 1);
   return sprite;
 }
 
-/**
- * Scales BoxGeometry face UVs to real-world meters so textures never stretch.
- */
 function applyBoxWorldUvs(geo: THREE.BoxGeometry, sx: number, sy: number, sz: number): void {
   const uv = geo.attributes.uv as THREE.BufferAttribute;
-  // Three.js BoxGeometry face order: +X, -X, +Y, -Y, +Z, -Z (4 vertices per face)
   const faceDims: Array<[number, number]> = [
     [sz, sy],
     [sz, sy],
@@ -242,38 +300,110 @@ function applyBoxWorldUvs(geo: THREE.BoxGeometry, sx: number, sy: number, sz: nu
   uv.needsUpdate = true;
 }
 
-/**
- * Places a visual reference Bean (1.80 m tall, 0.35 m radius) in the test map
- * so player height, head level, and cover proportions are immediately readable.
- */
-function createReferenceBean(): THREE.Group {
+function drawDummyHpBadge(ctx: CanvasRenderingContext2D, label: string, hp: number, maxHp: number): void {
+  const w = ctx.canvas.width;
+  const h = ctx.canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  ctx.fillStyle = 'rgba(13, 18, 28, 0.8)';
+  ctx.beginPath();
+  ctx.roundRect(12, 8, w - 24, h - 16, 10);
+  ctx.fill();
+
+  ctx.fillStyle = '#e2ecf8';
+  ctx.font = '700 22px Inter, system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`${label}  ·  ${hp} HP`, w / 2, 32);
+
+  // Health bar track
+  const barX = 28;
+  const barY = 52;
+  const barW = w - 56;
+  const barH = 14;
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barW, barH, 6);
+  ctx.fill();
+
+  const ratio = Math.max(0, Math.min(1, hp / Math.max(1, maxHp)));
+  ctx.fillStyle = ratio > 0.5 ? '#34d399' : ratio > 0.25 ? '#fbbf24' : '#f87171';
+  if (ratio > 0) {
+    ctx.beginPath();
+    ctx.roundRect(barX, barY, barW * ratio, barH, 6);
+    ctx.fill();
+  }
+}
+
+function createDummyVisual(dummy: BeanDummy): DummyVisual {
   const group = new THREE.Group();
+  const baseColor = new THREE.Color(dummy.color);
 
   const bodyMat = new THREE.MeshStandardMaterial({
-    color: 0x3b82f6,
+    color: baseColor.clone(),
     roughness: 0.45,
     metalness: 0.08,
   });
-  // Total height = length + 2*radius = 1.10 + 0.70 = 1.80 m
-  const bodyGeo = new THREE.CapsuleGeometry(0.35, 1.1, 10, 20);
-  const body = new THREE.Mesh(bodyGeo, bodyMat);
-  body.position.y = 0.9;
-  body.castShadow = true;
-  body.receiveShadow = true;
-  group.add(body);
 
-  // Subtle visor at eye height (1.62 m)
-  const visorMat = new THREE.MeshStandardMaterial({
-    color: 0x111827,
-    roughness: 0.2,
-    metalness: 0.6,
+  // Bean torso/legs capsule matching 1.80m silhouette (body below head)
+  const bodyGeo = new THREE.CapsuleGeometry(0.31, 0.82, 10, 20);
+  const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
+  bodyMesh.position.y = 0.72;
+  bodyMesh.castShadow = true;
+  bodyMesh.receiveShadow = true;
+  group.add(bodyMesh);
+
+  // Distinct head sphere matching exact server head hitbox (r = 0.17 m at y = 1.59 m)
+  const headMat = new THREE.MeshStandardMaterial({
+    color: baseColor.clone().offsetHSL(0, 0, 0.1),
+    roughness: 0.35,
+    metalness: 0.12,
   });
-  const visorGeo = new THREE.BoxGeometry(0.42, 0.14, 0.18);
-  const visor = new THREE.Mesh(visorGeo, visorMat);
-  visor.position.set(0, 1.56, 0.28);
+  const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.185, 18, 14), headMat);
+  headMesh.position.y = 1.59;
+  headMesh.castShadow = true;
+  headMesh.receiveShadow = true;
+  group.add(headMesh);
+
+  // Tactical visor facing +Z (toward player firing line)
+  const visorMat = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    roughness: 0.18,
+    metalness: 0.72,
+  });
+  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.085, 0.11), visorMat);
+  visor.position.set(0, 1.59, 0.13);
   group.add(visor);
 
-  return group;
+  // Floating HP + range label badge at y = 2.05 m
+  const hpCanvas = document.createElement('canvas');
+  hpCanvas.width = 280;
+  hpCanvas.height = 80;
+  const hpCtx = hpCanvas.getContext('2d')!;
+  drawDummyHpBadge(hpCtx, dummy.label, dummy.hp, dummy.maxHp);
+  const hpTex = new THREE.CanvasTexture(hpCanvas);
+  hpTex.colorSpace = THREE.SRGBColorSpace;
+  const hpSprite = new THREE.Sprite(
+    new THREE.SpriteMaterial({ map: hpTex, transparent: true, depthWrite: false }),
+  );
+  hpSprite.position.set(0, 2.08, 0);
+  hpSprite.scale.set(1.3, 0.37, 1);
+  group.add(hpSprite);
+
+  group.position.set(dummy.x, dummy.y, dummy.z);
+
+  return {
+    id: dummy.id,
+    group,
+    bodyMesh,
+    bodyMat,
+    headMat,
+    baseColor,
+    hpCanvas,
+    hpCtx,
+    hpTex,
+    lastHp: dummy.hp,
+  };
 }
 
 export class SceneRenderer {
@@ -284,10 +414,12 @@ export class SceneRenderer {
   private readonly sunLight: THREE.DirectionalLight;
   private readonly textures = new Map<SurfaceType, THREE.CanvasTexture>();
   private readonly worldGroup = new THREE.Group();
+  private readonly dummyVisuals = new Map<number, DummyVisual>();
   private horizontalFovDeg = 103;
+  private zoomFactor = 1.0;
   private renderScale = 1.0;
 
-  constructor(container: HTMLElement, world: World, settings: ClientSettings) {
+  constructor(container: HTMLElement, world: World, dummies: readonly BeanDummy[], settings: ClientSettings) {
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
@@ -305,10 +437,8 @@ export class SceneRenderer {
     this.camera = new THREE.PerspectiveCamera(75, 16 / 9, 0.05, 320);
     this.camera.rotation.order = 'YXZ';
 
-    // Sky dome
     this.scene.add(createSkyDome());
 
-    // Hemisphere bounce + crisp directional sun
     const hemi = new THREE.HemisphereLight(0xe4f0ff, 0x707b8a, 1.05);
     this.scene.add(hemi);
 
@@ -324,7 +454,6 @@ export class SceneRenderer {
     this.sunLight.shadow.bias = -0.0005;
     this.scene.add(this.sunLight);
 
-    // Build procedural surface textures
     const surfaces: SurfaceType[] = ['concrete', 'metal', 'wood', 'gravel', 'grass'];
     for (const s of surfaces) {
       this.textures.set(s, createSurfaceTexture(s));
@@ -333,10 +462,11 @@ export class SceneRenderer {
     this.scene.add(this.worldGroup);
     this.buildWorldMeshes(world);
 
-    // Reference bean standing near the counter-strafe lane (facing spawn)
-    const refBean = createReferenceBean();
-    refBean.position.set(0, 0, -9.5);
-    this.worldGroup.add(refBean);
+    for (const d of dummies) {
+      const vis = createDummyVisual(d);
+      this.dummyVisuals.set(d.id, vis);
+      this.worldGroup.add(vis.group);
+    }
 
     this.applySettings(settings);
     this.handleResize();
@@ -345,6 +475,13 @@ export class SceneRenderer {
 
   getCanvas(): HTMLCanvasElement {
     return this.renderer.domElement;
+  }
+
+  setZoomFactor(zoom: number): void {
+    if (Math.abs(zoom - this.zoomFactor) > 1e-4) {
+      this.zoomFactor = Math.max(1.0, zoom);
+      this.updateCameraFov();
+    }
   }
 
   applySettings(settings: ClientSettings): void {
@@ -366,7 +503,8 @@ export class SceneRenderer {
 
   private updateCameraFov(): void {
     const aspect = this.camera.aspect;
-    const hRad = degToRad(this.horizontalFovDeg);
+    const effHorizontal = this.horizontalFovDeg / this.zoomFactor;
+    const hRad = degToRad(effHorizontal);
     const vRad = 2 * Math.atan(Math.tan(hRad * 0.5) / Math.max(aspect, 0.1));
     this.camera.fov = radToDeg(vRad);
     this.camera.updateProjectionMatrix();
@@ -386,6 +524,7 @@ export class SceneRenderer {
 
   private buildWorldMeshes(world: World): void {
     const materialCache = new Map<string, THREE.MeshStandardMaterial>();
+    const sprayWallTex = createSprayBoardTexture();
 
     const getMaterial = (c: Collider): THREE.MeshStandardMaterial => {
       const key = `${c.surface}:${c.color}`;
@@ -419,8 +558,21 @@ export class SceneRenderer {
         const sy = c.maxY - c.minY;
         const sz = c.maxZ - c.minZ;
         const geo = new THREE.BoxGeometry(sx, sy, sz);
-        applyBoxWorldUvs(geo, sx, sy, sz);
-        const mesh = new THREE.Mesh(geo, mat);
+
+        let meshMat: THREE.Material | THREE.Material[] = mat;
+        if (c.tag === 'spray-wall') {
+          const targetMat = new THREE.MeshStandardMaterial({
+            map: sprayWallTex,
+            roughness: 0.85,
+            metalness: 0.02,
+          });
+          // +Z face (index 4) faces the player firing line
+          meshMat = [mat, mat, mat, mat, targetMat, mat];
+        } else {
+          applyBoxWorldUvs(geo, sx, sy, sz);
+        }
+
+        const mesh = new THREE.Mesh(geo, meshMat);
         mesh.position.set(
           (c.minX + c.maxX) * 0.5,
           (c.minY + c.maxY) * 0.5,
@@ -458,15 +610,55 @@ export class SceneRenderer {
       }
     }
 
-    // Floating zone labels
     for (const m of world.markers) {
       this.worldGroup.add(createMarkerSprite(m));
     }
   }
 
+  syncDummies(dummies: readonly BeanDummy[]): void {
+    const flashColor = new THREE.Color(0xffffff);
+    for (let i = 0; i < dummies.length; i++) {
+      const d = dummies[i]!;
+      const vis = this.dummyVisuals.get(d.id);
+      if (!vis) continue;
+
+      vis.group.visible = d.alive;
+      if (!d.alive) continue;
+
+      vis.group.position.set(d.x, d.y, d.z);
+      vis.group.rotation.x = -d.flinchAngle;
+
+      if (d.hitFlashSec > 0) {
+        const f = Math.min(1, d.hitFlashSec / 0.14);
+        vis.bodyMat.color.copy(vis.baseColor).lerp(flashColor, f * 0.78);
+        vis.headMat.color.copy(vis.baseColor).lerp(flashColor, f * 0.9);
+      } else {
+        vis.bodyMat.color.copy(vis.baseColor);
+        vis.headMat.color.copy(vis.baseColor).offsetHSL(0, 0, 0.1);
+      }
+
+      if (vis.lastHp !== d.hp) {
+        vis.lastHp = d.hp;
+        drawDummyHpBadge(vis.hpCtx, d.label, d.hp, d.maxHp);
+        vis.hpTex.needsUpdate = true;
+      }
+    }
+  }
+
+  projectToScreen(x: number, y: number, z: number): { x: number; y: number; visible: boolean } {
+    const v = new THREE.Vector3(x, y, z).project(this.camera);
+    const visible = v.z >= -1 && v.z <= 1;
+    return {
+      x: (v.x * 0.5 + 0.5) * window.innerWidth,
+      y: (-v.y * 0.5 + 0.5) * window.innerHeight,
+      visible,
+    };
+  }
+
   render(pose: CameraPose): RenderStats {
     this.camera.position.set(pose.x, pose.y, pose.z);
     this.camera.rotation.set(pose.pitch, pose.yaw, pose.roll, 'YXZ');
+    this.camera.updateMatrixWorld();
     this.renderer.render(this.scene, this.camera);
     return {
       drawCalls: this.renderer.info.render.calls,

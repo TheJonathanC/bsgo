@@ -1,6 +1,8 @@
 import {
   InputButton,
   PlayerInput,
+  WeaponCommand,
+  WeaponId,
   clamp,
   quantizeAxis,
   quantizePitch,
@@ -49,6 +51,7 @@ export interface InputCallbacks {
   onToggleTunables: () => void;
   onResetPosition: () => void;
   onUserGesture: () => void;
+  onMouseDelta?: (dx: number, dy: number) => void;
 }
 
 export class InputManager {
@@ -57,6 +60,8 @@ export class InputManager {
   private readonly callbacks: InputCallbacks;
 
   private readonly keysDown = new Set<string>();
+  private mouseLeftDown = false;
+  private mouseRightDown = false;
   private pointerLocked = false;
   private rawMouseSupported = false;
   private keyboardLocked = false;
@@ -64,13 +69,19 @@ export class InputManager {
   // Live unquantized camera orientation updated immediately on every mousemove event
   private yaw = 0;
   private pitch = 0;
+  private adsActiveFraction = 0;
 
   // Toggle states for crouch & lean when user chooses 'toggle' mode
   private crouchToggled = false;
   private leanToggleState: -1 | 0 | 1 = 0;
 
-  // Jump buffering so quick presses right before landing feel crisp
+  // One-shot queued commands consumed on the next 64 Hz sim tick
   private jumpQueued = false;
+  private fireQueued = false;
+  private reloadQueued = false;
+  private inspectQueued = false;
+  private pendingSwitch: WeaponId | null = null;
+  private currentWeapon: WeaponId = 'rifle';
 
   // Optional rebind capture callback
   private rebindListener: ((code: string) => void) | null = null;
@@ -80,13 +91,13 @@ export class InputManager {
     this.settings = settings;
     this.callbacks = callbacks;
 
-    // Capture phase prevents browser/Vivaldi page shortcuts from firing before the game handles keys
     window.addEventListener('keydown', this.handleKeyDown, { capture: true, passive: false });
     window.addEventListener('keyup', this.handleKeyUp, { capture: true, passive: false });
     window.addEventListener('keypress', this.handleKeyPress, { capture: true, passive: false });
     window.addEventListener('contextmenu', this.handleContextMenu, { capture: true });
     window.addEventListener('wheel', this.handleWheel, { capture: true, passive: false });
     window.addEventListener('mousedown', this.handleMouseDown, { capture: true });
+    window.addEventListener('mouseup', this.handleMouseUp, { capture: true });
     window.addEventListener('auxclick', this.handleAuxClick, { capture: true });
     window.addEventListener('blur', this.handleBlur);
     document.addEventListener('pointerlockchange', this.handlePointerLockChange);
@@ -98,6 +109,11 @@ export class InputManager {
     this.settings = settings;
     if (settings.crouchMode === 'hold') this.crouchToggled = false;
     if (settings.leanMode === 'hold') this.leanToggleState = 0;
+  }
+
+  setWeaponContext(activeWeapon: WeaponId, adsFraction: number): void {
+    this.currentWeapon = activeWeapon;
+    this.adsActiveFraction = adsFraction;
   }
 
   setOrientation(yaw: number, pitch: number): void {
@@ -155,10 +171,6 @@ export class InputManager {
     }
   }
 
-  /**
-   * Enters Fullscreen, engages the Keyboard Lock API (blocking browser-reserved Ctrl+W / Ctrl+T / Ctrl+R),
-   * and acquires raw Pointer Lock.
-   */
   requestFullscreenAndPlay(): void {
     this.callbacks.onUserGesture();
     const root = document.documentElement;
@@ -224,18 +236,25 @@ export class InputManager {
   }
 
   /**
-   * Produces a quantized PlayerInput snapshot for the next 64 Hz simulation tick.
+   * Produces a quantized PlayerInput and one-shot WeaponCommand for the next 64 Hz tick.
    */
-  sampleTickInput(tick: number): PlayerInput {
+  sampleTickInput(tick: number): { input: PlayerInput; weaponCmd: WeaponCommand } {
     if (!this.pointerLocked) {
       this.jumpQueued = false;
+      this.fireQueued = false;
+      this.reloadQueued = false;
+      this.inspectQueued = false;
+      this.pendingSwitch = null;
       return {
-        tick,
-        moveForward: 0,
-        moveRight: 0,
-        yawQ: quantizeYaw(this.yaw),
-        pitchQ: quantizePitch(this.pitch),
-        buttons: 0,
+        input: {
+          tick,
+          moveForward: 0,
+          moveRight: 0,
+          yawQ: quantizeYaw(this.yaw),
+          pitchQ: quantizePitch(this.pitch),
+          buttons: 0,
+        },
+        weaponCmd: {},
       };
     }
 
@@ -269,43 +288,83 @@ export class InputManager {
       if (this.isActionDown('leanRight')) buttons |= InputButton.LEAN_RIGHT;
     }
 
+    if (this.mouseLeftDown || this.fireQueued) {
+      buttons |= InputButton.FIRE;
+      this.fireQueued = false;
+    }
+
+    if (this.mouseRightDown) {
+      buttons |= InputButton.ADS;
+    }
+
+    if (this.isActionDown('reload') || this.reloadQueued) {
+      buttons |= InputButton.RELOAD;
+      this.reloadQueued = false;
+    }
+
+    const weaponCmd: WeaponCommand = {
+      switchTo: this.pendingSwitch,
+      inspect: this.inspectQueued,
+    };
+    this.pendingSwitch = null;
+    this.inspectQueued = false;
+
     return {
-      tick,
-      moveForward: quantizeAxis(fwd),
-      moveRight: quantizeAxis(right),
-      yawQ: quantizeYaw(this.yaw),
-      pitchQ: quantizePitch(this.pitch),
-      buttons,
+      input: {
+        tick,
+        moveForward: quantizeAxis(fwd),
+        moveRight: quantizeAxis(right),
+        yawQ: quantizeYaw(this.yaw),
+        pitchQ: quantizePitch(this.pitch),
+        buttons,
+      },
+      weaponCmd,
     };
   }
 
   private handleMouseMove = (e: MouseEvent): void => {
     if (!this.pointerLocked) return;
 
-    // Guard against occasional browser spikes on initial pointer lock acquisition
     const dx = clamp(e.movementX, -400, 400);
     const dy = clamp(e.movementY, -400, 400);
-    const radPerCount = getRadiansPerMouseCount(this.settings);
+    const baseRadPerCount = getRadiansPerMouseCount(this.settings);
+    const adsScale = 1 + (this.settings.scopedMultiplier - 1) * this.adsActiveFraction;
+    const radPerCount = baseRadPerCount * adsScale;
 
     this.yaw = wrapAngle(this.yaw - dx * radPerCount);
     this.pitch = clamp(this.pitch - dy * radPerCount, -MAX_PITCH_RAD, MAX_PITCH_RAD);
+    this.callbacks.onMouseDelta?.(dx, dy);
   };
 
   private handleContextMenu = (e: MouseEvent): void => {
-    // Always suppress browser right-click menu on the game page
     e.preventDefault();
   };
 
   private handleWheel = (e: WheelEvent): void => {
-    if (this.pointerLocked) {
-      e.preventDefault();
+    if (!this.pointerLocked) return;
+    e.preventDefault();
+    if (Math.abs(e.deltaY) >= 4) {
+      this.pendingSwitch = this.currentWeapon === 'rifle' ? 'pistol' : 'rifle';
     }
   };
 
   private handleMouseDown = (e: MouseEvent): void => {
-    if (this.pointerLocked && (e.button === 1 || e.button === 2 || e.button === 3 || e.button === 4)) {
+    if (!this.pointerLocked) return;
+    if (e.button === 0) {
+      this.mouseLeftDown = true;
+      this.fireQueued = true;
+      e.preventDefault();
+    } else if (e.button === 2) {
+      this.mouseRightDown = true;
+      e.preventDefault();
+    } else if (e.button === 1 || e.button === 3 || e.button === 4) {
       e.preventDefault();
     }
+  };
+
+  private handleMouseUp = (e: MouseEvent): void => {
+    if (e.button === 0) this.mouseLeftDown = false;
+    else if (e.button === 2) this.mouseRightDown = false;
   };
 
   private handleAuxClick = (e: MouseEvent): void => {
@@ -346,15 +405,18 @@ export class InputManager {
       return;
     }
 
-    // Block all browser shortcuts (Find, Save, Quick Commands, Tab, Space, Ctrl+*, Alt+*, single-key shortcuts)
-    // whenever pointer-locked or whenever focus is not inside a text/number input.
     if (this.pointerLocked) {
       if (e.code !== 'Escape') {
         e.preventDefault();
         e.stopPropagation();
       }
     } else {
-      if (!this.isTypingInEditableElement(e.target) && e.code !== 'Escape' && e.code !== 'F12' && e.code !== 'F5') {
+      if (
+        !this.isTypingInEditableElement(e.target) &&
+        e.code !== 'Escape' &&
+        e.code !== 'F12' &&
+        e.code !== 'F5'
+      ) {
         e.preventDefault();
       }
       return;
@@ -366,6 +428,18 @@ export class InputManager {
     if (!wasDown) {
       if (e.code === this.settings.keybinds.jump) {
         this.jumpQueued = true;
+      }
+      if (e.code === this.settings.keybinds.reload) {
+        this.reloadQueued = true;
+      }
+      if (e.code === this.settings.keybinds.inspect) {
+        this.inspectQueued = true;
+      }
+      if (e.code === this.settings.keybinds.slot1) {
+        this.pendingSwitch = 'rifle';
+      }
+      if (e.code === this.settings.keybinds.slot2) {
+        this.pendingSwitch = 'pistol';
       }
       if (e.code === this.settings.keybinds.crouch && this.settings.crouchMode === 'toggle') {
         this.crouchToggled = !this.crouchToggled;
@@ -393,7 +467,10 @@ export class InputManager {
 
   private handleBlur = (): void => {
     this.keysDown.clear();
+    this.mouseLeftDown = false;
+    this.mouseRightDown = false;
     this.jumpQueued = false;
+    this.fireQueued = false;
   };
 
   private handleFullscreenChange = (): void => {
@@ -409,7 +486,10 @@ export class InputManager {
     this.pointerLocked = locked;
     if (!locked) {
       this.keysDown.clear();
+      this.mouseLeftDown = false;
+      this.mouseRightDown = false;
       this.jumpQueued = false;
+      this.fireQueued = false;
     } else if (document.fullscreenElement) {
       void this.tryLockKeyboard();
     }
@@ -424,6 +504,7 @@ export class InputManager {
     window.removeEventListener('contextmenu', this.handleContextMenu, { capture: true });
     window.removeEventListener('wheel', this.handleWheel, { capture: true });
     window.removeEventListener('mousedown', this.handleMouseDown, { capture: true });
+    window.removeEventListener('mouseup', this.handleMouseUp, { capture: true });
     window.removeEventListener('auxclick', this.handleAuxClick, { capture: true });
     window.removeEventListener('blur', this.handleBlur);
     document.removeEventListener('pointerlockchange', this.handlePointerLockChange);

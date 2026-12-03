@@ -382,6 +382,7 @@ export function stepPlayer(
   input: PlayerInput,
   world: World,
   tunables: MovementTunables,
+  moveSpeedScale = 1,
 ): PlayerState {
   const minGroundNormalY = Math.cos(degToRad(tunables.maxWalkableSlopeDeg));
   const yaw = dequantizeYaw(input.yawQ);
@@ -492,6 +493,8 @@ export function stepPlayer(
   } else if (isWalking || isLeaning) {
     maxSpeed = Math.min(maxSpeed, tunables.walkSpeed);
   }
+
+  maxSpeed *= clamp(moveSpeedScale, 0.3, 1.0);
 
   if (landingPenaltyTimer > 0) {
     maxSpeed = Math.min(maxSpeed, tunables.runSpeed * tunables.landingSpeedRetention);

@@ -168,39 +168,85 @@ export class SettingsModal {
     });
     this.addRow('Sensitivity scale', 'CS2 sens ÷ 3.18 = Valorant sens', gameSelect);
 
-    // Numeric sensitivity
+    // Sensitivity slider + exact numeric box + live Valorant/CS2 conversion
     const sensWrap = document.createElement('div');
     sensWrap.style.display = 'flex';
-    sensWrap.style.alignItems = 'center';
-    sensWrap.style.gap = '8px';
+    sensWrap.style.flexDirection = 'column';
+    sensWrap.style.alignItems = 'flex-end';
+    sensWrap.style.gap = '4px';
+    sensWrap.style.width = '240px';
+
+    const sensTop = document.createElement('div');
+    sensTop.style.display = 'flex';
+    sensTop.style.alignItems = 'center';
+    sensTop.style.gap = '8px';
+    sensTop.style.width = '100%';
+
+    const isCs2 = this.settings.sensGame === 'cs2';
+    const sensSlider = document.createElement('input');
+    sensSlider.type = 'range';
+    sensSlider.min = isCs2 ? '0.15' : '0.05';
+    sensSlider.max = isCs2 ? '6.0' : '2.0';
+    sensSlider.step = '0.01';
+    sensSlider.value = String(this.settings.sensitivity);
+
     const sensInput = document.createElement('input');
     sensInput.type = 'number';
     sensInput.className = 'setting-number';
     sensInput.step = '0.01';
-    sensInput.min = '0.05';
-    sensInput.max = '10';
-    sensInput.style.width = '88px';
+    sensInput.min = '0.02';
+    sensInput.max = '12';
+    sensInput.style.width = '72px';
     sensInput.value = String(this.settings.sensitivity);
+
     const convHint = document.createElement('span');
     convHint.className = 'setting-hint';
     const updateConv = (): void => {
       const other =
         this.settings.sensGame === 'valorant'
-          ? `CS2: ${(this.settings.sensitivity * 3.18).toFixed(2)}`
-          : `Val: ${(this.settings.sensitivity / 3.18).toFixed(3)}`;
+          ? `Equivalent CS2: ${(this.settings.sensitivity * 3.18).toFixed(2)}`
+          : `Equivalent Valorant: ${(this.settings.sensitivity / 3.18).toFixed(3)}`;
       convHint.textContent = other;
     };
     updateConv();
-    sensInput.addEventListener('input', () => {
-      const v = Number(sensInput.value);
+
+    sensSlider.addEventListener('input', () => {
+      const v = Number(sensSlider.value);
       if (Number.isFinite(v) && v > 0) {
         this.settings.sensitivity = v;
+        sensInput.value = v.toFixed(2);
         updateConv();
         this.emit();
       }
     });
-    sensWrap.append(sensInput, convHint);
+
+    sensInput.addEventListener('input', () => {
+      const v = Number(sensInput.value);
+      if (Number.isFinite(v) && v > 0) {
+        this.settings.sensitivity = v;
+        sensSlider.value = String(Math.min(Number(sensSlider.max), Math.max(Number(sensSlider.min), v)));
+        updateConv();
+        this.emit();
+      }
+    });
+
+    sensTop.append(sensSlider, sensInput);
+    sensWrap.append(sensTop, convHint);
     this.addRow('Mouse sensitivity', 'Applied on every raw mouse event', sensWrap);
+
+    // Scoped / ADS sensitivity multiplier slider
+    const scopedWrap = this.makeRangeControl(
+      Math.round(this.settings.scopedMultiplier * 100),
+      40,
+      150,
+      5,
+      '%',
+      (v) => {
+        this.settings.scopedMultiplier = v / 100;
+        this.emit();
+      },
+    );
+    this.addRow('ADS / scoped sens multiplier', 'Relative sensitivity while aiming down sights', scopedWrap);
 
     // Crouch mode
     const crouchSel = document.createElement('select');
