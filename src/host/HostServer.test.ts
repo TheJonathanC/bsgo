@@ -96,5 +96,75 @@ describe('host/ authoritative 64 Hz server, validation, and snapshots', () => {
     // Trigger fire input on host -> should complete tick cleanly without crashing
     const res = host.stepTick({ ...createNeutralInput(1), buttons: InputButton.FIRE }, {});
     expect(res.hostShotFired).toBe(true);
+    expect(res.hostWeaponEvents.shot).not.toBeNull();
+  });
+
+  it('delivers welcome with opposite-team spawn AFTER onRegistered, keeps teammates on distinct pads, and returns real Host spray/recoil', () => {
+    const world = createTacticalArenaMap();
+    const tunables = createDefaultTunables();
+    const registeredPeers = new Set<number>();
+    const deliveredWelcomes: Array<{ to: number; msg: ReliableMessage }> = [];
+
+    const host = new HostServer(world, 'tactical', 'ZX98CV', 'Host', 'red', tunables, {
+      sendBinaryTo: () => {},
+      sendReliableTo: (pid, msg) => {
+        // Simulates NetClient.hostPeers.get(pid)?.sendReliable(msg): MUST be registered first!
+        if (registeredPeers.has(pid) && msg.type === 'welcome') {
+          deliveredWelcomes.push({ to: pid, msg });
+        }
+      },
+      broadcastReliable: () => {},
+      onLocalEvent: () => {},
+    });
+
+    // Join 3 remote players -> total 4 players: Red (1), Blue (2), Red (3), Blue (4)
+    const p2 = host.addRemotePlayer('PeerBlue1', (id) => registeredPeers.add(id))!;
+    const p3 = host.addRemotePlayer('PeerRed2', (id) => registeredPeers.add(id))!;
+    const p4 = host.addRemotePlayer('PeerBlue2', (id) => registeredPeers.add(id))!;
+
+    expect(deliveredWelcomes.length).toBe(3);
+
+    const w2 = deliveredWelcomes.find((w) => w.to === p2)!.msg;
+    const w3 = deliveredWelcomes.find((w) => w.to === p3)!.msg;
+    const w4 = deliveredWelcomes.find((w) => w.to === p4)!.msg;
+    expect(w2.type).toBe('welcome');
+    expect(w3.type).toBe('welcome');
+    expect(w4.type).toBe('welcome');
+    if (w2.type !== 'welcome' || w3.type !== 'welcome' || w4.type !== 'welcome') return;
+
+    // Opposite team spawns: Host & p3 on Red (z > 40), p2 & p4 on Blue (z < -40)
+    const hostP = host.getHostPlayer()!;
+    expect(hostP.team).toBe('red');
+    expect(hostP.state.z).toBeGreaterThan(40);
+    expect(w2.team).toBe('blue');
+    expect(w2.spawnZ).toBeLessThan(-40);
+    expect(w3.team).toBe('red');
+    expect(w3.spawnZ).toBeGreaterThan(40);
+    expect(w4.team).toBe('blue');
+    expect(w4.spawnZ).toBeLessThan(-40);
+
+    // Same-team players spawn on DISTINCT non-overlapping pads (> 3 m apart!)
+    const redDist = Math.hypot(w3.spawnX - hostP.state.x, w3.spawnZ - hostP.state.z);
+    const blueDist = Math.hypot(w4.spawnX - w2.spawnX, w4.spawnZ - w2.spawnZ);
+    expect(redDist).toBeGreaterThan(3.0);
+    expect(blueDist).toBeGreaterThan(3.0);
+
+    // Host running + spraying rifle returns REAL non-zero movement inaccuracy & recoil offsets!
+    let sawNonZeroOffset = false;
+    for (let t = 1; t <= 35; t++) {
+      const step = host.stepTick(
+        {
+          ...createNeutralInput(t),
+          moveRight: 1,
+          buttons: InputButton.FIRE,
+        },
+        {},
+      );
+      const shot = step.hostWeaponEvents.shot;
+      if (shot && (Math.abs(shot.rayPitchOffsetRad) > 0.005 || Math.abs(shot.rayYawOffsetRad) > 0.005)) {
+        sawNonZeroOffset = true;
+      }
+    }
+    expect(sawNonZeroOffset).toBe(true);
   });
 });

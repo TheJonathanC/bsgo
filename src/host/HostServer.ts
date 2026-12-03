@@ -12,6 +12,7 @@ import {
   WeaponCommand,
   WeaponId,
   WeaponState,
+  WeaponStepEvents,
   World,
   clamp,
   createInitialPlayerState,
@@ -170,14 +171,17 @@ export class HostServer {
 
   /**
    * Registers a newly connected WebRTC peer, auto-balancing Red/Blue teams and deduplicating names.
+   * Calls `onRegistered(id)` BEFORE sending the `welcome` packet so transport maps are ready!
    */
-  addRemotePlayer(rawName: string): number | null {
+  addRemotePlayer(rawName: string, onRegistered?: (id: number) => void): number | null {
     if (this.players.size >= MAX_PLAYERS) return null;
 
     const id = this.nextPlayerId++;
     const name = this.dedupeName(rawName);
     const team = this.pickBalancedTeam();
-    this.spawnPlayerRecord(id, name, team, false);
+    const player = this.spawnPlayerRecord(id, name, team, false);
+
+    onRegistered?.(id);
 
     const welcome: ReliableMessage = {
       type: 'welcome',
@@ -186,6 +190,10 @@ export class HostServer {
       team,
       mapId: this.mapId,
       roomCode: this.roomCode,
+      spawnX: player.state.x,
+      spawnY: player.state.y,
+      spawnZ: player.state.z,
+      spawnYaw: player.state.yaw,
       roster: this.getRoster(),
     };
     this.hooks.sendReliableTo(id, welcome);
@@ -267,14 +275,24 @@ export class HostServer {
   stepTick(hostInput: PlayerInput, hostWeaponCmd: WeaponCommand): {
     hostState: PlayerState;
     hostWeapon: WeaponState;
+    hostWeaponEvents: WeaponStepEvents;
     hostShotFired: boolean;
     hostMeleeFired: boolean;
     snapshots: NetPlayerSnapshot[];
   } {
     this.serverTick++;
 
-    let hostShotFired = false;
-    let hostMeleeFired = false;
+    let hostWeaponEvents: WeaponStepEvents = {
+      shot: null,
+      melee: null,
+      reloadStarted: false,
+      reloadEmpty: false,
+      reloadFinished: false,
+      reloadCue: null,
+      dryFire: false,
+      equipped: null,
+      inspectStarted: false,
+    };
 
     for (const p of this.players.values()) {
       // Reset per-second packet rate window
@@ -293,66 +311,77 @@ export class HostServer {
         continue;
       }
 
-      let tickInput: PlayerInput;
-      let weaponCmd: WeaponCommand = {};
-      let interpTick = this.serverTick;
+      // Host runs 1 tick; remote peers drain up to 2 queued samples if latency buffer grew > 4 ticks
+      const stepsToRun = p.isHost ? 1 : p.pendingInputs.length > 4 ? 2 : 1;
 
-      if (p.isHost) {
-        tickInput = hostInput;
-        weaponCmd = hostWeaponCmd;
-        p.lastProcessedInputTick = hostInput.tick;
-      } else {
-        const nextSample = p.pendingInputs.shift();
-        if (nextSample) {
-          tickInput = nextSample.input;
-          interpTick = nextSample.interpTick;
-          p.lastProcessedInputTick = nextSample.input.tick;
-          if (nextSample.weaponSlot !== p.lastWeaponSlot) {
-            p.lastWeaponSlot = nextSample.weaponSlot;
-            weaponCmd = { switchTo: codeToWeaponId(nextSample.weaponSlot) };
-          }
+      for (let s = 0; s < stepsToRun; s++) {
+        if (!p.alive) break;
+
+        let tickInput: PlayerInput;
+        let weaponCmd: WeaponCommand = {};
+        let interpTick = this.serverTick;
+
+        if (p.isHost) {
+          tickInput = hostInput;
+          weaponCmd = hostWeaponCmd;
+          p.lastProcessedInputTick = hostInput.tick;
         } else {
-          // No packet arrived this tick -> hold yaw/pitch with neutral movement (prevents runaway velocity)
-          tickInput = {
-            ...createNeutralInput(p.lastProcessedInputTick),
-            yawQ: quantizeYaw(p.state.yaw),
-            pitchQ: quantizePitch(p.state.pitch),
-          };
+          const nextSample = p.pendingInputs.shift();
+          if (nextSample) {
+            tickInput = nextSample.input;
+            interpTick = nextSample.interpTick;
+            p.lastProcessedInputTick = nextSample.input.tick;
+            if (nextSample.weaponSlot !== p.lastWeaponSlot) {
+              p.lastWeaponSlot = nextSample.weaponSlot;
+              weaponCmd = { switchTo: codeToWeaponId(nextSample.weaponSlot) };
+            }
+          } else {
+            // No packet arrived this tick -> hold yaw/pitch with neutral movement (prevents runaway velocity)
+            tickInput = {
+              ...createNeutralInput(p.lastProcessedInputTick),
+              yawQ: quantizeYaw(p.state.yaw),
+              pitchQ: quantizePitch(p.state.pitch),
+            };
+          }
+        }
+
+        const moveScale = getWeaponMoveSpeedScale(p.weapon);
+        p.state = stepPlayer(p.state, tickInput, this.world, this.tunables, moveScale);
+
+        const wRes = stepWeapon(
+          p.weapon,
+          tickInput,
+          weaponCmd,
+          p.state.vx,
+          p.state.vz,
+          p.state.grounded,
+          this.tunables,
+          p.rng,
+        );
+        p.weapon = wRes.state;
+        if (p.isHost) {
+          hostWeaponEvents = wRes.events;
+        }
+
+        // Auto-refill reserve ammo on reload finish / idle so skirmishes stay fast
+        const spec = WEAPONS[p.weapon.active];
+        const slot = p.weapon.slots[p.weapon.active];
+        if (!spec.isMeleeOnly && slot.reserveAmmo < spec.magSize && p.weapon.reloadTimerSec <= 0) {
+          refillReserveAmmo(p.weapon);
+        }
+
+        if (wRes.events.shot) {
+          this.resolveAuthoritativeShot(p, tickInput, wRes.events.shot, interpTick);
+        }
+
+        if (wRes.events.melee) {
+          this.resolveAuthoritativeMelee(p, tickInput, wRes.events.melee, interpTick);
         }
       }
-
-      const moveScale = getWeaponMoveSpeedScale(p.weapon);
-      p.state = stepPlayer(p.state, tickInput, this.world, this.tunables, moveScale);
-
-      const wRes = stepWeapon(
-        p.weapon,
-        tickInput,
-        weaponCmd,
-        p.state.vx,
-        p.state.vz,
-        p.state.grounded,
-        this.tunables,
-        p.rng,
-      );
-      p.weapon = wRes.state;
-
-      // Auto-refill reserve ammo on reload finish / idle so skirmishes stay fast
-      const spec = WEAPONS[p.weapon.active];
-      const slot = p.weapon.slots[p.weapon.active];
-      if (!spec.isMeleeOnly && slot.reserveAmmo < spec.magSize && p.weapon.reloadTimerSec <= 0) {
-        refillReserveAmmo(p.weapon);
-      }
-
-      if (wRes.events.shot) {
-        if (p.isHost) hostShotFired = true;
-        this.resolveAuthoritativeShot(p, tickInput, wRes.events.shot, interpTick);
-      }
-
-      if (wRes.events.melee) {
-        if (p.isHost) hostMeleeFired = true;
-        this.resolveAuthoritativeMelee(p, tickInput, wRes.events.melee, interpTick);
-      }
     }
+
+    // Prevent living players from ever overlapping / entangling on the same coordinates
+    this.resolvePlayerSeparation();
 
     // Record lag-compensation hitbox history for this tick
     this.recordHistory(this.serverTick);
@@ -372,8 +401,9 @@ export class HostServer {
     return {
       hostState: hostP.state,
       hostWeapon: hostP.weapon,
-      hostShotFired,
-      hostMeleeFired,
+      hostWeaponEvents,
+      hostShotFired: hostWeaponEvents.shot !== null,
+      hostMeleeFired: hostWeaponEvents.melee !== null,
       snapshots,
     };
   }
@@ -729,25 +759,60 @@ export class HostServer {
     });
   }
 
+  private resolvePlayerSeparation(): void {
+    const list = Array.from(this.players.values());
+    const minDist = this.tunables.capsuleRadius * 2 + 0.04; // 0.74 m min center-to-center
+
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i]!;
+      if (!a.alive) continue;
+      for (let j = i + 1; j < list.length; j++) {
+        const b = list[j]!;
+        if (!b.alive) continue;
+        if (Math.abs(a.state.y - b.state.y) > 1.65) continue;
+
+        let dx = b.state.x - a.state.x;
+        let dz = b.state.z - a.state.z;
+        let dist = Math.hypot(dx, dz);
+        if (dist >= minDist) continue;
+
+        if (dist < 1e-4) {
+          dx = 1;
+          dz = 0;
+          dist = 1;
+        }
+        const overlap = (minDist - dist) * 0.5;
+        const nx = dx / dist;
+        const nz = dz / dist;
+        a.state.x -= nx * overlap;
+        a.state.z -= nz * overlap;
+        b.state.x += nx * overlap;
+        b.state.z += nz * overlap;
+      }
+    }
+  }
+
   private pickBestSpawn(team: TeamId, excludePlayerId: number): SpawnPoint {
     const pool = team === 'blue' ? this.world.blueSpawns : this.world.redSpawns;
     const candidates = pool.length > 0 ? pool : [this.world.spawn];
 
     let best = candidates[0]!;
-    let bestScore = -1;
+    let bestScore = -1e12;
 
     for (const sp of candidates) {
-      let minDistSq = 1e9;
+      let minAnyDistSq = 1e9;
+      let minEnemyDistSq = 1e9;
       for (const other of this.players.values()) {
         if (other.id === excludePlayerId || !other.alive) continue;
         const dx = sp.x - other.state.x;
         const dz = sp.z - other.state.z;
         const dSq = dx * dx + dz * dz;
-        // Strongly avoid spawning right on top of anyone; prefer furthest from enemies
-        const weight = other.team !== team ? 1.0 : 0.35;
-        const effective = dSq * weight;
-        if (effective < minDistSq) minDistSq = effective;
+        if (dSq < minAnyDistSq) minAnyDistSq = dSq;
+        if (other.team !== team && dSq < minEnemyDistSq) minEnemyDistSq = dSq;
       }
+
+      // Strongly forbid spawning within 2.5 m of any occupied player (teammate OR enemy)
+      const occupiedPenalty = minAnyDistSq < 6.25 ? -100000 : 0;
 
       // Bonus if no enemy has clear LOS to this spawn
       let exposed = false;
@@ -774,7 +839,11 @@ export class HostServer {
         }
       }
 
-      const score = minDistSq + (exposed ? 0 : 10000);
+      const score =
+        occupiedPenalty +
+        (exposed ? 0 : 10000) +
+        Math.min(minEnemyDistSq, 4000) +
+        Math.min(minAnyDistSq, 400);
       if (score > bestScore) {
         bestScore = score;
         best = sp;

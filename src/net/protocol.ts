@@ -91,6 +91,10 @@ export type ReliableMessage =
       team: TeamId;
       mapId: NetMapId;
       roomCode: string;
+      spawnX: number;
+      spawnY: number;
+      spawnZ: number;
+      spawnYaw: number;
       roster: RosterEntry[];
     }
   | {

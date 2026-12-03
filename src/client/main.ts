@@ -417,31 +417,27 @@ function bootstrap(): void {
       const { input: tickInput, weaponCmd } = input.sampleTickInput(simTick);
 
       if (netMode === 'host') {
-        // Host runs authoritative sim for itself + all peers; keep local weapon/audio crisp
-        const prevWeapon = currWeapon;
+        // Host runs authoritative sim for itself + all peers using full WeaponTickEvents
         const hostStep = net.stepHostTick(tickInput, weaponCmd);
         if (hostStep) {
           currState = hostStep.hostState;
           currWeapon = hostStep.hostWeapon;
+          const wEvents = hostStep.hostWeaponEvents;
 
           if (useDummies) stepRangeDummies(dummies);
 
-          // Local audio & VFX cues derived from host tick
-          if (currWeapon.active !== prevWeapon.active) sound.playEquip(currWeapon.active);
-          if (hostStep.hostShotFired) {
-            spawnLocalFireVfx(
-              {
-                weaponId: currWeapon.active,
-                rayPitchOffsetRad: 0,
-                rayYawOffsetRad: 0,
-                isTracer: currWeapon.shotsFiredInBurst % 3 === 0,
-                smokeWisp: currWeapon.shotsFiredInBurst >= 7,
-              },
-              useDummies,
-            );
+          if (wEvents.equipped) sound.playEquip(wEvents.equipped);
+          if (wEvents.dryFire) sound.playDryFire();
+          if (wEvents.reloadCue) sound.playReloadCue(wEvents.reloadCue, currWeapon.active);
+
+          if (wEvents.shot) {
+            // Exact spray pattern + recoil + movement/jump inaccuracy from HostServer!
+            spawnLocalFireVfx(wEvents.shot, useDummies);
           }
-          if (hostStep.hostMeleeFired) {
-            const isHeavy = currWeapon.meleeKind === 'bonk' || currWeapon.meleeKind === 'stab';
+
+          if (wEvents.melee) {
+            const melee = wEvents.melee;
+            const isHeavy = melee.kind === 'bonk' || melee.kind === 'stab';
             sound.playMeleeSwing(isHeavy);
             if (useDummies) {
               const baseYaw = input.getLiveYaw();
@@ -455,14 +451,7 @@ function bootstrap(): void {
                 -Math.sin(baseYaw) * cosP,
                 Math.sin(basePitch),
                 -Math.cos(baseYaw) * cosP,
-                {
-                  kind: currWeapon.meleeKind === 'none' ? 'bonk' : currWeapon.meleeKind,
-                  weaponId: currWeapon.active,
-                  reachM: currWeapon.meleeKind === 'stab' ? 2.65 : 2.4,
-                  damageHead: currWeapon.meleeKind === 'stab' ? 150 : 95,
-                  damageBody: currWeapon.meleeKind === 'stab' ? 75 : 55,
-                  damageLegs: 45,
-                },
+                melee,
                 world,
                 dummies,
               );
@@ -470,7 +459,7 @@ function bootstrap(): void {
                 hitPointScratch.set(hit.x, hit.y, hit.z);
                 hitNormalScratch.set(hit.nx, hit.ny, hit.nz);
                 effects.spawnImpact(hitPointScratch, hitNormalScratch, 'concrete', true);
-                sound.playMeleeHit(currWeapon.meleeKind === 'bonk', isHeavy);
+                sound.playMeleeHit(melee.kind === 'bonk', isHeavy);
                 if (hit.hitZone === 'head') sound.playHitHead();
                 if (hit.killed) sound.playKillConfirm();
                 hud.triggerHitmarker(hit.hitZone, hit.killed);
@@ -478,6 +467,11 @@ function bootstrap(): void {
                 if (proj.visible) {
                   hud.spawnDamageNumber(proj.x, proj.y, hit.damage, hit.hitZone, hit.killed);
                 }
+              } else if (hit.hitKind === 'world') {
+                hitPointScratch.set(hit.x, hit.y, hit.z);
+                hitNormalScratch.set(hit.nx, hit.ny, hit.nz);
+                effects.spawnImpact(hitPointScratch, hitNormalScratch, hit.surface, false);
+                sound.playMeleeHit(melee.kind === 'bonk', isHeavy);
               }
             }
           }
@@ -489,16 +483,6 @@ function bootstrap(): void {
 
         if (aliveLocal) {
           currState = stepPlayer(prevState, tickInput, world, tunables, moveScale);
-        }
-
-        if (netMode === 'client') {
-          currState = net.sendClientInputAndReconcile(
-            tickInput,
-            currWeapon.active,
-            moveScale,
-            currState,
-            world,
-          );
         }
 
         if (useDummies) {
@@ -520,6 +504,16 @@ function bootstrap(): void {
 
         currWeapon = wRes.state;
         const wEvents = wRes.events;
+
+        if (netMode === 'client') {
+          currState = net.sendClientInputAndReconcile(
+            tickInput,
+            currWeapon.active,
+            moveScale,
+            currState,
+            world,
+          );
+        }
 
         const activeSpec = WEAPONS[currWeapon.active];
         const activeSlot = currWeapon.slots[currWeapon.active];

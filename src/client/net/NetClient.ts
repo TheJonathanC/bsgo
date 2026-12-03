@@ -124,6 +124,8 @@ export class NetClient {
   // Client state
   private clientPeer: WebRtcPeer | null = null;
   private pingTimer: number | null = null;
+  private welcomeReceived = false;
+  private netInputTick = 0;
   private lastAckSnapTick = 0;
   private lastServerTick = 0;
   private readonly recentInputs: InputSamplePacket[] = [];
@@ -294,6 +296,9 @@ export class NetClient {
     }
 
     await this.leaveSession();
+    this.localPlayerId = 0;
+    this.welcomeReceived = false;
+    this.netInputTick = 0;
     this.connecting = true;
     this.statusText = `Joining ${code}...`;
     this.emitStatus();
@@ -455,10 +460,15 @@ export class NetClient {
     currState: PlayerState,
     world: World,
   ): PlayerState {
-    if (this.mode !== 'client' || !this.clientPeer) return currState;
+    if (this.mode !== 'client' || !this.clientPeer || !this.welcomeReceived || this.localPlayerId <= 0) {
+      return currState;
+    }
+
+    const netTick = ++this.netInputTick;
+    const stampedInput: PlayerInput = { ...tickInput, tick: netTick };
 
     const sample: InputSamplePacket = {
-      input: tickInput,
+      input: stampedInput,
       weaponSlot: weaponIdToCode(activeWeapon),
       interpTick: Math.max(1, this.lastServerTick - 4),
     };
@@ -472,10 +482,14 @@ export class NetClient {
     // Send unreliable binary input bundle (up to last 3 redundant ticks)
     this.clientPeer.sendBinary(encodeInputPacket(this.lastAckSnapTick, this.recentInputs));
 
-    // Reconcile if host snapshot arrived
+    // Reconcile if host snapshot arrived (skip initial ackTick === 0 snapshot before first input)
     if (this.pendingCorrection) {
       const { tick: ackTick, snap } = this.pendingCorrection;
       this.pendingCorrection = null;
+
+      if (ackTick === 0) {
+        return currState;
+      }
 
       // Drop all inputs acknowledged by host
       while (this.pendingInputs.length > 0 && this.pendingInputs[0]!.sample.input.tick <= ackTick) {
@@ -672,12 +686,15 @@ export class NetClient {
           peer.close();
           return;
         }
-        assignedId = this.hostServer.addRemotePlayer(playerName);
+        // Register peer in hostPeers BEFORE HostServer sends the `welcome` packet!
+        assignedId = this.hostServer.addRemotePlayer(playerName, (id) => {
+          assignedId = id;
+          this.hostPeers.set(id, peer);
+        });
         if (assignedId === null) {
           peer.close();
           return;
         }
-        this.hostPeers.set(assignedId, peer);
         this.emitStatus();
       },
       onClose: () => {
@@ -718,6 +735,8 @@ export class NetClient {
     }
 
     if (decoded.type === PacketType.SNAPSHOT) {
+      // Never apply snapshots before `welcome` assigns our true playerId and team spawn!
+      if (!this.welcomeReceived || this.localPlayerId <= 0) return;
       if (decoded.serverTick <= this.lastServerTick) return;
       this.lastServerTick = decoded.serverTick;
       this.lastAckSnapTick = decoded.serverTick;
@@ -748,9 +767,24 @@ export class NetClient {
     if (msg.type === 'welcome') {
       this.localPlayerId = msg.playerId;
       this.localTeam = msg.team;
+      this.localHp = 100;
+      this.localAlive = true;
+      this.welcomeReceived = true;
+      this.netInputTick = 0;
+      this.lastServerTick = 0;
+      this.lastAckSnapTick = 0;
+      this.pendingInputs.length = 0;
+      this.recentInputs.length = 0;
+      this.snapshotBuffer.length = 0;
+      this.pendingCorrection = null;
+      this.reconOffsetX = 0;
+      this.reconOffsetY = 0;
+      this.reconOffsetZ = 0;
       this.roster = msg.roster;
       this.statusText = `Room ${msg.roomCode} · ${msg.team.toUpperCase()} Team`;
       this.callbacks.onMapChange(msg.mapId);
+      // Immediately place joining player in their own assigned team spawn pad!
+      this.callbacks.onLocalRespawn(msg.spawnX, msg.spawnY, msg.spawnZ, msg.spawnYaw);
       this.emitStatus();
     } else if (msg.type === 'roster') {
       this.roster = msg.roster;
@@ -817,6 +851,8 @@ export class NetClient {
       this.clientPeer = null;
     }
 
+    this.welcomeReceived = false;
+    this.netInputTick = 0;
     this.recentInputs.length = 0;
     this.pendingInputs.length = 0;
     this.snapshotBuffer.length = 0;
