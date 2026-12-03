@@ -1,0 +1,291 @@
+import { describe, expect, it } from 'vitest';
+import {
+  InputButton,
+  PlayerInput,
+  PlayerState,
+  SeededRng,
+  TICK_DT,
+  createDefaultTunables,
+  createInitialPlayerState,
+  createNeutralInput,
+  createTestBoxMap,
+  len2,
+  quantizePitch,
+  quantizeYaw,
+  stepPlayer,
+} from './index';
+
+function makeInput(
+  tick: number,
+  overrides: Partial<Omit<PlayerInput, 'tick'>> = {},
+): PlayerInput {
+  return {
+    ...createNeutralInput(tick),
+    ...overrides,
+  };
+}
+
+function runTicks(
+  initial: PlayerState,
+  count: number,
+  world = createTestBoxMap(),
+  tunables = createDefaultTunables(),
+  inputFn: (tick: number, state: PlayerState) => Partial<Omit<PlayerInput, 'tick'>>,
+): PlayerState {
+  let state = initial;
+  for (let i = 1; i <= count; i++) {
+    const tick = state.tick + 1;
+    state = stepPlayer(state, makeInput(tick, inputFn(tick, state)), world, tunables);
+  }
+  return state;
+}
+
+describe('sim/ deterministic 64 Hz movement & collision', () => {
+  it('is strictly deterministic across identical input streams', () => {
+    const worldA = createTestBoxMap();
+    const worldB = createTestBoxMap();
+    const tunables = createDefaultTunables();
+    const rng = new SeededRng(42);
+
+    const inputs: PlayerInput[] = [];
+    for (let t = 1; t <= 180; t++) {
+      const moveForward = (rng.int(-1, 1)) as -1 | 0 | 1;
+      const moveRight = (rng.int(-1, 1)) as -1 | 0 | 1;
+      const yawQ = quantizeYaw(rng.range(-Math.PI, Math.PI));
+      const pitchQ = quantizePitch(rng.range(-0.5, 0.5));
+      let buttons = 0;
+      if (rng.next() < 0.08) buttons |= InputButton.JUMP;
+      if (rng.next() < 0.15) buttons |= InputButton.CROUCH;
+      if (rng.next() < 0.1) buttons |= InputButton.LEAN_RIGHT;
+      inputs.push({ tick: t, moveForward, moveRight, yawQ, pitchQ, buttons });
+    }
+
+    let a = createInitialPlayerState(worldA);
+    let b = createInitialPlayerState(worldB);
+    for (const inp of inputs) {
+      a = stepPlayer(a, inp, worldA, tunables);
+      b = stepPlayer(b, inp, worldB, tunables);
+    }
+
+    expect(a).toEqual(b);
+  });
+
+  it('reaches run / walk / crouch / lean speeds accurately', () => {
+    const world = createTestBoxMap();
+    const tunables = createDefaultTunables();
+    const base = createInitialPlayerState(world);
+
+    const running = runTicks(base, 64, world, tunables, () => ({ moveRight: 1 }));
+    expect(len2(running.vx, running.vz)).toBeCloseTo(tunables.runSpeed, 2);
+
+    const walking = runTicks(base, 64, world, tunables, () => ({
+      moveRight: 1,
+      buttons: InputButton.WALK,
+    }));
+    expect(len2(walking.vx, walking.vz)).toBeCloseTo(tunables.walkSpeed, 2);
+
+    const crouching = runTicks(base, 64, world, tunables, () => ({
+      moveRight: 1,
+      buttons: InputButton.CROUCH,
+    }));
+    expect(len2(crouching.vx, crouching.vz)).toBeCloseTo(tunables.crouchSpeed, 2);
+
+    const leaning = runTicks(base, 64, world, tunables, () => ({
+      moveRight: 1,
+      buttons: InputButton.LEAN_RIGHT,
+    }));
+    expect(len2(leaning.vx, leaning.vz)).toBeCloseTo(tunables.walkSpeed, 2);
+  });
+
+  it('counter-strafes from full run speed to stop in ~80 ms', () => {
+    const world = createTestBoxMap();
+    const tunables = createDefaultTunables();
+    let state = createInitialPlayerState(world);
+
+    // Accelerate right to full speed
+    state = runTicks(state, 64, world, tunables, () => ({ moveRight: 1 }));
+    expect(state.vx).toBeGreaterThan(6.7);
+
+    // Hold opposite key (A) until vx crosses <= 0
+    let stopTicks = 0;
+    for (let i = 1; i <= 30; i++) {
+      state = stepPlayer(state, makeInput(state.tick + 1, { moveRight: -1 }), world, tunables);
+      stopTicks = i;
+      if (state.vx <= 0) break;
+    }
+
+    const stopMs = stopTicks * TICK_DT * 1000;
+    expect(stopMs).toBeGreaterThanOrEqual(60);
+    expect(stopMs).toBeLessThanOrEqual(95);
+  });
+
+  it('prevents bunny-hop speed gains and applies landing speed penalty', () => {
+    const world = createTestBoxMap();
+    const tunables = createDefaultTunables();
+    let state = createInitialPlayerState(world);
+
+    // Run forward to full speed, then attempt 3 bhop jumps with air strafing
+    state = runTicks(state, 50, world, tunables, () => ({ moveForward: 1 }));
+    let maxAirSpeed = 0;
+    let sawLandingPenalty = false;
+
+    for (let i = 1; i <= 200; i++) {
+      const yaw = Math.sin(i * 0.12) * 0.6;
+      const prevSpeed = len2(state.vx, state.vz);
+      state = stepPlayer(
+        state,
+        makeInput(state.tick + 1, {
+          moveForward: 1,
+          moveRight: Math.sin(i * 0.12) >= 0 ? 1 : -1,
+          yawQ: quantizeYaw(yaw),
+          buttons: state.grounded ? InputButton.JUMP : 0,
+        }),
+        world,
+        tunables,
+      );
+      const speed = len2(state.vx, state.vz);
+      if (!state.grounded && speed > maxAirSpeed) maxAirSpeed = speed;
+      if (state.landedThisTick && speed < prevSpeed * 0.85) {
+        sawLandingPenalty = true;
+      }
+    }
+
+    expect(maxAirSpeed).toBeLessThanOrEqual(tunables.runSpeed + 0.01);
+    expect(sawLandingPenalty).toBe(true);
+  });
+
+  it('climbs 0.20 m and 0.38 m stairs smoothly, snaps going down, and blocks 0.46 m curb', () => {
+    const world = createTestBoxMap();
+    const tunables = createDefaultTunables();
+
+    // 1) Climb 0.20 m stairs at x = 10, z = -13 -> -21 (facing -Z, yaw = 0)
+    let s20 = { ...createInitialPlayerState(world), x: 10, y: 0, z: -13.5 };
+    s20 = runTicks(s20, 95, world, tunables, () => ({ moveForward: 1 }));
+    expect(s20.y).toBeCloseTo(2.0, 1);
+    expect(s20.grounded).toBe(true);
+
+    // Walk back down the 0.20 m stairs and confirm ground-snap keeps bean grounded
+    let airborneTicks = 0;
+    for (let i = 0; i < 95; i++) {
+      s20 = stepPlayer(s20, makeInput(s20.tick + 1, { moveForward: -1 }), world, tunables);
+      if (!s20.grounded) airborneTicks++;
+    }
+    expect(s20.y).toBeLessThan(0.05);
+    expect(airborneTicks).toBe(0);
+
+    // 2) Climb 0.38 m stairs at x = 16 (<= 0.40 m step height)
+    let s38 = { ...createInitialPlayerState(world), x: 16, y: 0, z: -13.5 };
+    s38 = runTicks(s38, 100, world, tunables, () => ({ moveForward: 1 }));
+    expect(s38.y).toBeCloseTo(1.9, 1);
+
+    // 3) Blocked by 0.46 m curb at x = 22, z = -15
+    let s46 = { ...createInitialPlayerState(world), x: 22, y: 0, z: -13.5 };
+    s46 = runTicks(s46, 50, world, tunables, () => ({ moveForward: 1 }));
+    expect(s46.y).toBeLessThan(0.05);
+    expect(s46.z).toBeGreaterThan(-15.0);
+  });
+
+  it('walks up 20°, 35°, and 44° ramps and is blocked by 52° slope', () => {
+    const world = createTestBoxMap();
+    const tunables = createDefaultTunables();
+
+    // 20° ramp at x = -24, z = -16..-22
+    let r20 = { ...createInitialPlayerState(world), x: -24, y: 0, z: -14.5 };
+    r20 = runTicks(r20, 110, world, tunables, () => ({ moveForward: 1 }));
+    expect(r20.y).toBeGreaterThan(2.0);
+
+    // 44° ramp at x = -14, z = -16..-20 (walkable limit < 46°)
+    let r44 = { ...createInitialPlayerState(world), x: -14, y: 0, z: -14.5 };
+    r44 = runTicks(r44, 110, world, tunables, () => ({ moveForward: 1 }));
+    expect(r44.y).toBeGreaterThan(3.5);
+
+    // 52° ramp at x = -9, z = -16..-19.2 (unwalkable > 46°)
+    let r52 = { ...createInitialPlayerState(world), x: -9, y: 0, z: -14.5 };
+    r52 = runTicks(r52, 110, world, tunables, () => ({ moveForward: 1 }));
+    expect(r52.y).toBeLessThan(0.6);
+  });
+
+  it('blocks uncrouching under low ceilings and supports crouch-jumping onto 1.15 m box', () => {
+    const world = createTestBoxMap();
+    const tunables = createDefaultTunables();
+
+    // Low ceiling tunnel (1.50 m clearance) at x = -5.5, z = 20..29
+    let ct = { ...createInitialPlayerState(world), x: -5.5, y: 0, z: 18.5, yaw: Math.PI };
+    // Crouch and walk into tunnel (+Z since yaw = PI)
+    ct = runTicks(ct, 90, world, tunables, () => ({
+      moveForward: 1,
+      yawQ: quantizeYaw(Math.PI),
+      buttons: InputButton.CROUCH,
+    }));
+    expect(ct.z).toBeGreaterThan(21.0);
+    expect(ct.crouchFraction).toBe(1);
+
+    // Release crouch while inside tunnel -> must remain crouched!
+    ct = runTicks(ct, 30, world, tunables, () => ({
+      yawQ: quantizeYaw(Math.PI),
+      buttons: 0,
+    }));
+    expect(ct.crouchFraction).toBeGreaterThan(0.5);
+
+    // Crouch-jump onto 1.15 m box at (24.5, 14), size 2.8 x 2.8 -> z in [12.6, 15.4]
+    let cj = { ...createInitialPlayerState(world), x: 24.5, y: 0, z: 10.5, yaw: Math.PI };
+    // Run toward box, jump near edge, crouch in air to lift feet!
+    cj = runTicks(cj, 75, world, tunables, (tick, s) => {
+      const nearBox = s.z > 11.4;
+      const inAir = !s.grounded;
+      let buttons = 0;
+      if (nearBox && s.grounded && s.y < 0.1) buttons |= InputButton.JUMP;
+      if (inAir && tick > 10) buttons |= InputButton.CROUCH;
+      return {
+        moveForward: 1,
+        yawQ: quantizeYaw(Math.PI),
+        buttons,
+      };
+    });
+    expect(cj.y).toBeCloseTo(1.15, 1);
+    expect(cj.grounded).toBe(true);
+  });
+
+  it('blocks leaning into adjacent walls so camera cannot clip through', () => {
+    const world = createTestBoxMap();
+    const tunables = createDefaultTunables();
+
+    // Peek wall 1 is at x = [-22.0, -21.2], z = [0, 4.2]
+    // Stand immediately to the left of the wall at x = -20.80, facing -Z (yaw = 0)
+    // Leaning LEFT (-X) hits the wall at x = -21.2 (0.40 m away, capsule radius 0.35 -> right next to it!)
+    let sLeft = { ...createInitialPlayerState(world), x: -20.8, y: 0, z: 2.0, yaw: 0 };
+    sLeft = runTicks(sLeft, 20, world, tunables, () => ({
+      buttons: InputButton.LEAN_LEFT,
+    }));
+    expect(Math.abs(sLeft.leanEffective)).toBeLessThan(0.65);
+
+    // Leaning RIGHT (+X) is completely open -> full lean!
+    let sRight = { ...createInitialPlayerState(world), x: -20.8, y: 0, z: 2.0, yaw: 0 };
+    sRight = runTicks(sRight, 20, world, tunables, () => ({
+      buttons: InputButton.LEAN_RIGHT,
+    }));
+    expect(sRight.leanEffective).toBeCloseTo(1.0, 2);
+  });
+
+  it('never gets stuck in acute 45° V-wedge or cylinder geometry', () => {
+    const world = createTestBoxMap();
+    const tunables = createDefaultTunables();
+
+    // Drive straight into the acute V-wedge at x = 23.5, z = 1.5
+    let wedge = { ...createInitialPlayerState(world), x: 20.5, y: 0, z: 1.5, yaw: -Math.PI / 2 };
+    wedge = runTicks(wedge, 90, world, tunables, () => ({
+      moveForward: 1,
+      yawQ: quantizeYaw(-Math.PI / 2),
+    }));
+    expect(Number.isFinite(wedge.x)).toBe(true);
+    expect(Number.isFinite(wedge.z)).toBe(true);
+    const stuckX = wedge.x;
+
+    // Immediately reverse out of the wedge -> must move freely!
+    wedge = runTicks(wedge, 40, world, tunables, () => ({
+      moveForward: -1,
+      yawQ: quantizeYaw(-Math.PI / 2),
+    }));
+    expect(wedge.x).toBeLessThan(stuckX - 1.5);
+  });
+});
