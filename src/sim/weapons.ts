@@ -110,22 +110,22 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     falloffStartM: 9999,
     falloffEndM: 9999,
     falloffMultiplier: 1.0,
-    reloadTacticalSec: 2.5,
-    reloadEmptySec: 3.0,
-    equipTimeSec: 1.0,
+    reloadTacticalSec: 1.75,
+    reloadEmptySec: 2.1,
+    equipTimeSec: 0.55,
     baseSpreadDeg: 0.25,
     movingSpreadDeg: 6.0,
     jumpSpreadDeg: 8.5,
     adsZoom: 1.25,
     adsSpreadScale: 0.75,
-    adsMoveSpeedScale: 0.76, // -24% move speed
-    firstShotRecoverSec: 0.35,
+    adsMoveSpeedScale: 0.84, // snappier ADS strafing
+    firstShotRecoverSec: 0.3,
     spamWindowSec: 0,
     spamBloomDeg: 0,
     maxSpamBloomDeg: 0,
-    recoilResetSec: 0.45,
+    recoilResetSec: 0.36,
     cameraFollowRatio: 0.6,
-    punchPitchDeg: 0.85,
+    punchPitchDeg: 0.9,
     punchYawJitterDeg: 0.16,
     recoilJitterDeg: 0.1,
     pattern: RIFLE_PATTERN,
@@ -144,20 +144,20 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     falloffStartM: 20,
     falloffEndM: 50,
     falloffMultiplier: 0.85,
-    reloadTacticalSec: 1.6,
-    reloadEmptySec: 2.0,
-    equipTimeSec: 0.75,
+    reloadTacticalSec: 1.15,
+    reloadEmptySec: 1.4,
+    equipTimeSec: 0.38,
     baseSpreadDeg: 0.4,
     movingSpreadDeg: 3.0,
     jumpSpreadDeg: 5.0,
     adsZoom: 1.15,
     adsSpreadScale: 0.85,
     adsMoveSpeedScale: 1.0,
-    firstShotRecoverSec: 0.22,
-    spamWindowSec: 0.3,
+    firstShotRecoverSec: 0.2,
+    spamWindowSec: 0.28,
     spamBloomDeg: 0.6,
     maxSpamBloomDeg: 3.6,
-    recoilResetSec: 0.28,
+    recoilResetSec: 0.22,
     cameraFollowRatio: 0.6,
     punchPitchDeg: 1.35,
     punchYawJitterDeg: 0.22,
@@ -370,7 +370,7 @@ export interface WeaponCommand {
   inspect?: boolean;
 }
 
-const ADS_DURATION_SEC = 0.16;
+const ADS_DURATION_SEC = 0.1;
 
 /**
  * Advances weapon state by one deterministic 64 Hz tick.

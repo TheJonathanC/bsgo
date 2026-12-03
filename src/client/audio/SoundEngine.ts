@@ -1,22 +1,43 @@
 import { ReloadCue, SurfaceType, WeaponId } from '../../sim';
 
 /**
- * Pure Web Audio API synthesizer for BSGO:
- * - Surface-specific footsteps, jump, and landing thuds
- * - 3-layer synthesized gunshots (transient + distorted sine body + algorithmic tail)
- * - Mechanical reload/equip/dry-fire clicks
- * - Crisp headshot "tink", body "thud", and kill confirmation chime
+ * Audio Engine v2 — procedural sample-accurate acoustic buffer synthesis.
+ * Zero tonal "laser" oscillators or square-wave beeps: gunshots, reloads,
+ * footsteps, and hit sounds are synthesized sample-by-sample into stereo
+ * AudioBuffers with asymmetric saturation, resonant body shaping, and
+ * low-passed stereo early reflections for crisp, punchy, low-latency playback.
  */
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
-  private noiseBuffer: AudioBuffer | null = null;
-  private reverbImpulse: AudioBuffer | null = null;
-  private reverbConvolver: ConvolverNode | null = null;
-  private reverbSend: GainNode | null = null;
-  private saturationCurve: Float32Array<ArrayBuffer> | null = null;
   private volume = 0.7;
+
+  // Pre-rendered acoustic sample buffers (multiple seeded variants for organic sprays)
+  private rifleShots: AudioBuffer[] = [];
+  private pistolShots: AudioBuffer[] = [];
+  private magOutRifle: AudioBuffer | null = null;
+  private magInRifle: AudioBuffer | null = null;
+  private rackRifle: AudioBuffer | null = null;
+  private magOutPistol: AudioBuffer | null = null;
+  private magInPistol: AudioBuffer | null = null;
+  private rackPistol: AudioBuffer | null = null;
+  private dryFireBuf: AudioBuffer | null = null;
+  private equipBuf: AudioBuffer | null = null;
+  private hitBodyBuf: AudioBuffer | null = null;
+  private hitHeadBuf: AudioBuffer | null = null;
+  private killConfirmBuf: AudioBuffer | null = null;
+  private footsteps: Record<SurfaceType, AudioBuffer[]> = {
+    concrete: [],
+    metal: [],
+    wood: [],
+    gravel: [],
+    grass: [],
+  };
+  private jumpBuf: AudioBuffer | null = null;
+  private landBuf: AudioBuffer | null = null;
+
+  private shotCursor = 0;
 
   unlock(): void {
     if (!this.ctx) {
@@ -27,13 +48,13 @@ export class SoundEngine {
 
       this.ctx = new AudioCtx();
 
-      // Gentle master limiter/compressor keeps rapid full-auto sprays punchy without clipping
+      // Transparent bus limiter keeps rapid sprays thick & loud without harsh digital clipping
       this.compressor = this.ctx.createDynamicsCompressor();
-      this.compressor.threshold.value = -10;
-      this.compressor.knee.value = 12;
-      this.compressor.ratio.value = 6;
-      this.compressor.attack.value = 0.002;
-      this.compressor.release.value = 0.08;
+      this.compressor.threshold.value = -8;
+      this.compressor.knee.value = 10;
+      this.compressor.ratio.value = 5;
+      this.compressor.attack.value = 0.0015;
+      this.compressor.release.value = 0.065;
 
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.volume;
@@ -41,18 +62,9 @@ export class SoundEngine {
       this.compressor.connect(this.masterGain);
       this.masterGain.connect(this.ctx.destination);
 
-      this.noiseBuffer = this.createNoiseBuffer(this.ctx);
-      this.reverbImpulse = this.createShortReverbImpulse(this.ctx, 0.42);
-      this.reverbConvolver = this.ctx.createConvolver();
-      this.reverbConvolver.buffer = this.reverbImpulse;
-
-      this.reverbSend = this.ctx.createGain();
-      this.reverbSend.gain.value = 0.28;
-      this.reverbSend.connect(this.reverbConvolver);
-      this.reverbConvolver.connect(this.compressor);
-
-      this.saturationCurve = this.createSoftClipCurve(256, 3.2);
+      this.buildAllBuffers(this.ctx);
     }
+
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
     }
@@ -65,460 +77,543 @@ export class SoundEngine {
     }
   }
 
-  private get outNode(): AudioNode | null {
-    return this.compressor ?? this.masterGain;
+  private playBuffer(
+    buf: AudioBuffer | null,
+    gainLevel = 1.0,
+    rateMin = 0.98,
+    rateMax = 1.02,
+    delaySec = 0,
+  ): void {
+    if (!this.ctx || !this.compressor || !buf || this.volume <= 0.001) return;
+    if (this.ctx.state !== 'running') return;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rateMin + Math.random() * (rateMax - rateMin);
+
+    const g = this.ctx.createGain();
+    g.gain.value = gainLevel;
+
+    src.connect(g);
+    g.connect(this.compressor);
+    src.start(this.ctx.currentTime + delaySec);
   }
 
-  private createNoiseBuffer(ctx: AudioContext): AudioBuffer {
-    const length = Math.floor(ctx.sampleRate * 0.6);
-    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < length; i++) {
-      data[i] = Math.random() * 2 - 1;
+  playGunshot(weaponId: WeaponId): void {
+    const bank = weaponId === 'rifle' ? this.rifleShots : this.pistolShots;
+    if (bank.length === 0) return;
+    const buf = bank[this.shotCursor++ % bank.length]!;
+    this.playBuffer(buf, weaponId === 'rifle' ? 0.95 : 0.85, 0.975, 1.025);
+  }
+
+  playDryFire(): void {
+    this.playBuffer(this.dryFireBuf, 0.55, 0.96, 1.04);
+  }
+
+  playEquip(weaponId: WeaponId): void {
+    this.playBuffer(this.equipBuf, weaponId === 'rifle' ? 0.55 : 0.45, 0.95, 1.06);
+  }
+
+  playReloadCue(cue: ReloadCue, weaponId: WeaponId): void {
+    const isRifle = weaponId === 'rifle';
+    if (cue === 'mag_out') {
+      this.playBuffer(isRifle ? this.magOutRifle : this.magOutPistol, 0.65, 0.97, 1.03);
+    } else if (cue === 'mag_in') {
+      this.playBuffer(isRifle ? this.magInRifle : this.magInPistol, 0.72, 0.97, 1.03);
+    } else {
+      this.playBuffer(isRifle ? this.rackRifle : this.rackPistol, 0.72, 0.97, 1.03);
     }
-    return buffer;
   }
 
-  private createShortReverbImpulse(ctx: AudioContext, durationSec: number): AudioBuffer {
-    const len = Math.floor(ctx.sampleRate * durationSec);
-    const buf = ctx.createBuffer(2, len, ctx.sampleRate);
-    for (let ch = 0; ch < 2; ch++) {
-      const data = buf.getChannelData(ch);
-      for (let i = 0; i < len; i++) {
-        const t = i / len;
-        // Exponential decay with slight early-reflection burst
-        const env = Math.pow(1 - t, 2.8) * (i < 420 ? 0.6 : 1.0);
-        data[i] = (Math.random() * 2 - 1) * env;
+  playHitBody(): void {
+    this.playBuffer(this.hitBodyBuf, 0.78, 0.94, 1.06);
+  }
+
+  playHitHead(): void {
+    this.playBuffer(this.hitHeadBuf, 0.88, 0.97, 1.03);
+  }
+
+  playKillConfirm(): void {
+    this.playBuffer(this.killConfirmBuf, 0.58, 0.99, 1.01, 0.02);
+  }
+
+  playFootstep(surface: SurfaceType): void {
+    const bank = this.footsteps[surface];
+    if (bank.length === 0) return;
+    const buf = bank[Math.floor(Math.random() * bank.length)]!;
+    this.playBuffer(buf, 0.42, 0.92, 1.08);
+  }
+
+  playJump(): void {
+    this.playBuffer(this.jumpBuf, 0.28, 0.95, 1.05);
+  }
+
+  playLand(surface: SurfaceType, impactSpeed: number): void {
+    const intensity = Math.min(1, Math.max(0.3, impactSpeed / 8.5));
+    this.playBuffer(this.landBuf, 0.45 * intensity, 0.93, 1.05);
+    const bank = this.footsteps[surface];
+    if (bank.length > 0) {
+      this.playBuffer(bank[0]!, 0.35 * intensity, 0.82, 0.92);
+    }
+  }
+
+  // --- Sample-Accurate Procedural Sound Designers ---
+
+  private buildAllBuffers(ctx: AudioContext): void {
+    const sr = ctx.sampleRate;
+
+    // 4 subtle noise variants per weapon so rapid auto sprays feel alive and non-repetitive
+    this.rifleShots = [11, 29, 53, 89].map((seed) => this.synthRifleShot(ctx, sr, seed));
+    this.pistolShots = [17, 41, 71, 101].map((seed) => this.synthPistolShot(ctx, sr, seed));
+
+    this.magOutRifle = this.synthMagOut(ctx, sr, true);
+    this.magInRifle = this.synthMagIn(ctx, sr, true);
+    this.rackRifle = this.synthBoltRack(ctx, sr, true);
+    this.magOutPistol = this.synthMagOut(ctx, sr, false);
+    this.magInPistol = this.synthMagIn(ctx, sr, false);
+    this.rackPistol = this.synthBoltRack(ctx, sr, false);
+
+    this.dryFireBuf = this.synthClickBurst(ctx, sr, 0.04, 2400, 1200, 0.7);
+    this.equipBuf = this.synthEquip(ctx, sr);
+    this.hitBodyBuf = this.synthHitBody(ctx, sr);
+    this.hitHeadBuf = this.synthHitHead(ctx, sr);
+    this.killConfirmBuf = this.synthKillConfirm(ctx, sr);
+
+    const surfaces: SurfaceType[] = ['concrete', 'metal', 'wood', 'gravel', 'grass'];
+    for (const s of surfaces) {
+      this.footsteps[s] = [1, 2, 3].map((v) => this.synthFootstep(ctx, sr, s, v * 37));
+    }
+    this.jumpBuf = this.synthJump(ctx, sr);
+    this.landBuf = this.synthLand(ctx, sr);
+  }
+
+  /**
+   * Thick, aggressive AK-47 / Vandal acoustic shot:
+   * - Instant 1ms supersonic muzzle crack (hard-clipped broadband impulse)
+   * - Deep 24ms chest sub-punch (felt pressure, zero laser pitch sweep)
+   * - Dense 65ms mid-low barrel bark with asymmetric tape saturation
+   * - Crisp dry steel bolt clack at 16ms
+   * - Smoothly low-passed stereo early reflections (zero white-noise hiss)
+   */
+  private synthRifleShot(ctx: AudioContext, sr: number, seed: number): AudioBuffer {
+    const dur = 0.34;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(2, len, sr);
+    const outL = buf.getChannelData(0);
+    const outR = buf.getChannelData(1);
+
+    const rand = makePrng(seed);
+    let lpSub = 0;
+    let lpBark = 0;
+    let hpBark = 0;
+    let prevIn = 0;
+    let lpTailL = 0;
+    let lpTailR = 0;
+    let subPhase = 0;
+    let boltPhase = 0;
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const nL = rand() * 2 - 1;
+      const nR = rand() * 2 - 1;
+      const nMono = (nL + nR) * 0.5;
+
+      // 1) Razor-sharp muzzle crack transient (0..12ms)
+      const crackEnv = Math.exp(-t * 320);
+      const crack = Math.tanh(nMono * 3.8) * crackEnv * 1.15;
+
+      // 2) Chest sub-punch (pure 0..32ms damped low-end pressure wave)
+      const subFreq = 46 + 68 * Math.exp(-t * 145);
+      subPhase += (Math.PI * 2 * subFreq) / sr;
+      const subEnv = Math.exp(-t * 48);
+      const subRaw = Math.sin(subPhase) * subEnv;
+      lpSub += (subRaw - lpSub) * 0.14;
+      const sub = lpSub * 1.25;
+
+      // 3) Barrel pressure bark (dense saturated mid-low band, 0..95ms)
+      const barkEnv = Math.exp(-t * 28) * (1 - Math.exp(-t * 1400));
+      lpBark += (nMono - lpBark) * 0.24; // ~1.8kHz lowpass
+      hpBark = 0.965 * (hpBark + lpBark - prevIn); // ~180Hz highpass
+      prevIn = lpBark;
+      const bark = Math.tanh((hpBark * 2.8 + 0.12) * 1.7) * barkEnv * 1.1;
+
+      // 4) Mechanical steel bolt clack (delayed 15ms, ultra-short damped metal impact)
+      let bolt = 0;
+      const tb = t - 0.015;
+      if (tb > 0 && tb < 0.035) {
+        boltPhase += (Math.PI * 2 * 3150) / sr;
+        const bEnv = Math.exp(-tb * 190);
+        bolt = (nMono * 0.5 + Math.sin(boltPhase) * 0.35) * bEnv * 0.24;
+      }
+
+      // 5) Low-passed stereo outdoor/range slapback tail (smooth rolloff, zero hiss)
+      const tailEnv = Math.exp(-t * 12.5) * (1 - Math.exp(-t * 120));
+      const tailCutoff = 0.03 + 0.11 * Math.exp(-t * 14);
+      lpTailL += (nL - lpTailL) * tailCutoff;
+      lpTailR += (nR - lpTailR) * tailCutoff;
+      const tailL = lpTailL * tailEnv * 0.52;
+      const tailR = lpTailR * tailEnv * 0.52;
+
+      const core = crack + sub + bark + bolt;
+      outL[i] = Math.tanh((core + tailL) * 0.85);
+      outR[i] = Math.tanh((core + tailR) * 0.85);
+    }
+
+    return buf;
+  }
+
+  /**
+   * Dry, snappy 9mm Glock-17 shot:
+   * - Tight supersonic snap (0..8ms)
+   * - Crisp upper-mid pop (400..2600 Hz, fast 38ms decay)
+   * - Tight punchy low thump (no boom)
+   * - Clean slide snap at 9ms
+   */
+  private synthPistolShot(ctx: AudioContext, sr: number, seed: number): AudioBuffer {
+    const dur = 0.22;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(2, len, sr);
+    const outL = buf.getChannelData(0);
+    const outR = buf.getChannelData(1);
+
+    const rand = makePrng(seed);
+    let lpPop = 0;
+    let hpPop = 0;
+    let prevPop = 0;
+    let lpTailL = 0;
+    let lpTailR = 0;
+    let punchPhase = 0;
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const nL = rand() * 2 - 1;
+      const nR = rand() * 2 - 1;
+      const nMono = (nL + nR) * 0.5;
+
+      // Crisp 9mm snap
+      const snapEnv = Math.exp(-t * 420);
+      const snap = Math.tanh(nMono * 3.4) * snapEnv * 1.05;
+
+      // Tight chest punch (short 18ms)
+      const pFreq = 68 + 85 * Math.exp(-t * 210);
+      punchPhase += (Math.PI * 2 * pFreq) / sr;
+      const punch = Math.sin(punchPhase) * Math.exp(-t * 85) * 0.65;
+
+      // Dry mid-high pop
+      const popEnv = Math.exp(-t * 52) * (1 - Math.exp(-t * 1800));
+      lpPop += (nMono - lpPop) * 0.36;
+      hpPop = 0.92 * (hpPop + lpPop - prevPop);
+      prevPop = lpPop;
+      const pop = Math.tanh(hpPop * 3.0) * popEnv * 0.9;
+
+      // Slide cycle click at 9ms
+      let slide = 0;
+      const ts = t - 0.009;
+      if (ts > 0 && ts < 0.025) {
+        slide = nMono * Math.exp(-ts * 260) * 0.28;
+      }
+
+      // Clean short reflection tail
+      const tailEnv = Math.exp(-t * 19) * (1 - Math.exp(-t * 160));
+      const cut = 0.04 + 0.1 * Math.exp(-t * 20);
+      lpTailL += (nL - lpTailL) * cut;
+      lpTailR += (nR - lpTailR) * cut;
+
+      const core = snap + punch + pop + slide;
+      outL[i] = Math.tanh((core + lpTailL * tailEnv * 0.38) * 0.85);
+      outR[i] = Math.tanh((core + lpTailR * tailEnv * 0.38) * 0.85);
+    }
+
+    return buf;
+  }
+
+  private synthMagOut(ctx: AudioContext, sr: number, isRifle: boolean): AudioBuffer {
+    const dur = 0.14;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    const rand = makePrng(isRifle ? 201 : 202);
+    let lp = 0;
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const n = rand() * 2 - 1;
+      // Latch release click at t=0 + polymer slide friction 15..95ms
+      const click = n * Math.exp(-t * 320) * 0.7;
+      const scrapeEnv = t > 0.014 ? Math.exp(-(t - 0.014) * 34) * (1 - Math.exp(-(t - 0.014) * 260)) : 0;
+      lp += (n - lp) * (isRifle ? 0.18 : 0.28);
+      d[i] = Math.tanh((click + lp * scrapeEnv * 0.9) * 0.9);
+    }
+    return buf;
+  }
+
+  private synthMagIn(ctx: AudioContext, sr: number, isRifle: boolean): AudioBuffer {
+    const dur = 0.14;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    const rand = makePrng(isRifle ? 211 : 212);
+    let thumpPhase = 0;
+    let lp = 0;
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const n = rand() * 2 - 1;
+      // Hollow palm slap thump at t=0
+      thumpPhase += (Math.PI * 2 * (isRifle ? 145 : 210)) / sr;
+      const thump = Math.sin(thumpPhase) * Math.exp(-t * 68) * 0.55;
+      lp += (n - lp) * 0.22;
+      const body = lp * Math.exp(-t * 80) * 0.7;
+      // Crisp locking latch click at 32ms
+      const tc = t - 0.032;
+      const lock = tc > 0 ? n * Math.exp(-tc * 380) * 0.85 : 0;
+      d[i] = Math.tanh((thump + body + lock) * 0.95);
+    }
+    return buf;
+  }
+
+  private synthBoltRack(ctx: AudioContext, sr: number, isRifle: boolean): AudioBuffer {
+    const dur = isRifle ? 0.22 : 0.15;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    const rand = makePrng(isRifle ? 221 : 222);
+    let lp = 0;
+    let hp = 0;
+    let prev = 0;
+    let ringPhase = 0;
+
+    const releaseAt = isRifle ? 0.095 : 0.055;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const n = rand() * 2 - 1;
+      lp += (n - lp) * 0.45;
+      hp = 0.88 * (hp + lp - prev);
+      prev = lp;
+
+      // Stage 1: pull bolt/slide back (steel rail slide)
+      const pullEnv = Math.exp(-t * 48) * (1 - Math.exp(-t * 600));
+      const pull = hp * pullEnv * 0.7;
+
+      // Stage 2: steel slam forward
+      let slam = 0;
+      const ts = t - releaseAt;
+      if (ts > 0) {
+        ringPhase += (Math.PI * 2 * (isRifle ? 2850 : 3650)) / sr;
+        const slamEnv = Math.exp(-ts * 165);
+        slam = (hp * 1.2 + Math.sin(ringPhase) * 0.22) * slamEnv;
+      }
+
+      d[i] = Math.tanh((pull + slam) * 0.95);
+    }
+    return buf;
+  }
+
+  private synthEquip(ctx: AudioContext, sr: number): AudioBuffer {
+    const dur = 0.12;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    const rand = makePrng(303);
+    let lp = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const n = rand() * 2 - 1;
+      lp += (n - lp) * 0.16;
+      const rustle = lp * Math.exp(-t * 32) * (1 - Math.exp(-t * 250)) * 0.65;
+      const tc = t - 0.045;
+      const snap = tc > 0 ? n * Math.exp(-tc * 340) * 0.45 : 0;
+      d[i] = Math.tanh(rustle + snap);
+    }
+    return buf;
+  }
+
+  private synthClickBurst(
+    ctx: AudioContext,
+    sr: number,
+    dur: number,
+    ringHz: number,
+    _unused: number,
+    level: number,
+  ): AudioBuffer {
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    const rand = makePrng(404);
+    let phase = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      phase += (Math.PI * 2 * ringHz) / sr;
+      const env = Math.exp(-t * 280);
+      d[i] = ((rand() * 2 - 1) * 0.65 + Math.sin(phase) * 0.35) * env * level;
+    }
+    return buf;
+  }
+
+  private synthHitBody(ctx: AudioContext, sr: number): AudioBuffer {
+    const dur = 0.085;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    const rand = makePrng(501);
+    let lp = 0;
+    let phase = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const n = rand() * 2 - 1;
+      lp += (n - lp) * 0.12;
+      phase += (Math.PI * 2 * (135 * Math.exp(-t * 28))) / sr;
+      const env = Math.exp(-t * 68);
+      d[i] = Math.tanh((lp * 0.75 + Math.sin(phase) * 0.65) * env * 1.1);
+    }
+    return buf;
+  }
+
+  private synthHitHead(ctx: AudioContext, sr: number): AudioBuffer {
+    const dur = 0.13;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(2, len, sr);
+    const l = buf.getChannelData(0);
+    const r = buf.getChannelData(1);
+    const rand = makePrng(502);
+    let p1 = 0;
+    let p2 = 0;
+    let p3 = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      p1 += (Math.PI * 2 * 2650) / sr;
+      p2 += (Math.PI * 2 * 4120) / sr;
+      p3 += (Math.PI * 2 * 6180) / sr;
+      // Crisp helmet/steel "dink!" transient + fast clean decay
+      const crack = (rand() * 2 - 1) * Math.exp(-t * 480) * 0.55;
+      const dink =
+        Math.sin(p1) * Math.exp(-t * 46) * 0.5 +
+        Math.sin(p2) * Math.exp(-t * 62) * 0.28 +
+        Math.sin(p3) * Math.exp(-t * 90) * 0.16;
+      const s = Math.tanh((crack + dink) * 1.05);
+      l[i] = s;
+      r[i] = s;
+    }
+    return buf;
+  }
+
+  private synthKillConfirm(ctx: AudioContext, sr: number): AudioBuffer {
+    const dur = 0.18;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(2, len, sr);
+    const l = buf.getChannelData(0);
+    const r = buf.getChannelData(1);
+    let p1 = 0;
+    let p2 = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      p1 += (Math.PI * 2 * 784) / sr;
+      p2 += (Math.PI * 2 * 1174.66) / sr;
+      const env1 = Math.exp(-t * 28) * (1 - Math.exp(-t * 400));
+      const t2 = Math.max(0, t - 0.032);
+      const env2 = t > 0.032 ? Math.exp(-t2 * 24) * (1 - Math.exp(-t2 * 400)) : 0;
+      const s = (Math.sin(p1) * env1 * 0.45 + Math.sin(p2) * env2 * 0.45);
+      l[i] = s;
+      r[i] = s;
+    }
+    return buf;
+  }
+
+  private synthFootstep(ctx: AudioContext, sr: number, surface: SurfaceType, seed: number): AudioBuffer {
+    const dur = 0.11;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    const rand = makePrng(seed);
+    let lp1 = 0;
+    let lp2 = 0;
+    let hp = 0;
+    let prev = 0;
+    let ring = 0;
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const n = rand() * 2 - 1;
+      // Natural two-part heel + toe strike
+      const heel = Math.exp(-t * 130);
+      const tToe = t - 0.022;
+      const toe = tToe > 0 ? Math.exp(-tToe * 95) * 0.6 : 0;
+      const env = heel + toe;
+
+      if (surface === 'concrete') {
+        lp1 += (n - lp1) * 0.22;
+        lp2 += (n - lp2) * 0.05;
+        d[i] = (lp1 * 0.65 + lp2 * 0.55) * env;
+      } else if (surface === 'metal') {
+        lp1 += (n - lp1) * 0.35;
+        hp = 0.9 * (hp + lp1 - prev);
+        prev = lp1;
+        ring += (Math.PI * 2 * 720) / sr;
+        d[i] = (hp * 0.7 + Math.sin(ring) * Math.exp(-t * 75) * 0.22) * env;
+      } else if (surface === 'wood') {
+        lp1 += (n - lp1) * 0.14;
+        ring += (Math.PI * 2 * 185) / sr;
+        d[i] = (lp1 * 0.75 + Math.sin(ring) * Math.exp(-t * 68) * 0.35) * env;
+      } else if (surface === 'gravel') {
+        const grain = Math.sin(t * 240) > 0.2 ? 1.0 : 0.35;
+        lp1 += (n - lp1) * 0.42;
+        hp = 0.85 * (hp + lp1 - prev);
+        prev = lp1;
+        d[i] = hp * env * grain * 0.85;
+      } else {
+        // grass
+        lp1 += (n - lp1) * 0.38;
+        hp = 0.82 * (hp + lp1 - prev);
+        prev = lp1;
+        d[i] = hp * Math.exp(-t * 42) * (1 - Math.exp(-t * 200)) * 0.55;
       }
     }
     return buf;
   }
 
-  private createSoftClipCurve(samples: number, amount: number): Float32Array<ArrayBuffer> {
-    const buf = new ArrayBuffer(samples * 4);
-    const curve = new Float32Array(buf);
-    for (let i = 0; i < samples; i++) {
-      const x = (i * 2) / (samples - 1) - 1;
-      curve[i] = Math.tanh(x * amount);
+  private synthJump(ctx: AudioContext, sr: number): AudioBuffer {
+    const dur = 0.09;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    const rand = makePrng(601);
+    let lp = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const n = rand() * 2 - 1;
+      lp += (n - lp) * (0.08 + t * 1.4);
+      const env = Math.exp(-t * 42) * (1 - Math.exp(-t * 280));
+      d[i] = lp * env * 0.65;
     }
-    return curve;
+    return buf;
   }
 
-  // --- Weapons: 3-layer gunshot synth ---
-
-  playGunshot(weaponId: WeaponId): void {
-    if (!this.ctx || !this.outNode || !this.noiseBuffer || this.volume <= 0.001) return;
-    if (this.ctx.state !== 'running') return;
-
-    const ctx = this.ctx;
-    const now = ctx.currentTime;
-    const jitter = 0.96 + Math.random() * 0.08;
-    const isRifle = weaponId === 'rifle';
-
-    // Layer 1: Sharp supersonic crack transient (5-12 ms filtered noise burst)
-    const transSrc = ctx.createBufferSource();
-    transSrc.buffer = this.noiseBuffer;
-    const transFilter = ctx.createBiquadFilter();
-    transFilter.type = 'bandpass';
-    transFilter.frequency.value = (isRifle ? 2200 : 3100) * jitter;
-    transFilter.Q.value = isRifle ? 0.9 : 1.1;
-
-    const transGain = ctx.createGain();
-    transGain.gain.setValueAtTime(isRifle ? 0.72 : 0.56, now);
-    transGain.gain.exponentialRampToValueAtTime(0.001, now + (isRifle ? 0.022 : 0.015));
-
-    transSrc.connect(transFilter);
-    transFilter.connect(transGain);
-    transGain.connect(this.outNode);
-    transSrc.start(now, Math.random() * 0.25, 0.03);
-
-    // Layer 2: Punchy chest body (sine sweep 120->40 Hz rifle / 175->62 Hz pistol + soft saturation)
-    const bodyOsc = ctx.createOscillator();
-    bodyOsc.type = isRifle ? 'triangle' : 'sine';
-    bodyOsc.frequency.setValueAtTime((isRifle ? 145 : 195) * jitter, now);
-    bodyOsc.frequency.exponentialRampToValueAtTime(isRifle ? 42 : 64, now + (isRifle ? 0.085 : 0.055));
-
-    const shaper = ctx.createWaveShaper();
-    shaper.curve = this.saturationCurve;
-
-    const bodyGain = ctx.createGain();
-    bodyGain.gain.setValueAtTime(isRifle ? 0.78 : 0.52, now);
-    bodyGain.gain.exponentialRampToValueAtTime(0.001, now + (isRifle ? 0.1 : 0.068));
-
-    bodyOsc.connect(shaper);
-    shaper.connect(bodyGain);
-    bodyGain.connect(this.outNode);
-    bodyOsc.start(now);
-    bodyOsc.stop(now + 0.11);
-
-    // Layer 3: Mid-punch bark + decaying acoustic tail into algorithmic reverb
-    const tailSrc = ctx.createBufferSource();
-    tailSrc.buffer = this.noiseBuffer;
-    const tailFilter = ctx.createBiquadFilter();
-    tailFilter.type = 'lowpass';
-    tailFilter.frequency.setValueAtTime((isRifle ? 1800 : 2400) * jitter, now);
-    tailFilter.frequency.exponentialRampToValueAtTime(isRifle ? 280 : 420, now + (isRifle ? 0.19 : 0.11));
-
-    const tailGain = ctx.createGain();
-    tailGain.gain.setValueAtTime(isRifle ? 0.58 : 0.36, now);
-    tailGain.gain.exponentialRampToValueAtTime(0.001, now + (isRifle ? 0.21 : 0.125));
-
-    tailSrc.connect(tailFilter);
-    tailFilter.connect(tailGain);
-    tailGain.connect(this.outNode);
-    if (this.reverbSend) {
-      tailGain.connect(this.reverbSend);
+  private synthLand(ctx: AudioContext, sr: number): AudioBuffer {
+    const dur = 0.12;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    const rand = makePrng(602);
+    let lp = 0;
+    let phase = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const n = rand() * 2 - 1;
+      lp += (n - lp) * 0.07;
+      phase += (Math.PI * 2 * (78 * Math.exp(-t * 22))) / sr;
+      const env = Math.exp(-t * 48);
+      d[i] = Math.tanh((lp * 0.8 + Math.sin(phase) * 0.65) * env);
     }
-    tailSrc.start(now, Math.random() * 0.2, 0.24);
-
-    // Subtle mechanical bolt/slide snap layered 14 ms after ignition
-    const mechOsc = ctx.createOscillator();
-    mechOsc.type = 'square';
-    mechOsc.frequency.value = (isRifle ? 1650 : 2500) * jitter;
-    const mechFilter = ctx.createBiquadFilter();
-    mechFilter.type = 'bandpass';
-    mechFilter.frequency.value = isRifle ? 1800 : 2700;
-    mechFilter.Q.value = 3.2;
-    const mechGain = ctx.createGain();
-    mechGain.gain.setValueAtTime(0.001, now);
-    mechGain.gain.setValueAtTime(isRifle ? 0.11 : 0.13, now + 0.012);
-    mechGain.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
-    mechOsc.connect(mechFilter);
-    mechFilter.connect(mechGain);
-    mechGain.connect(this.outNode);
-    mechOsc.start(now + 0.01);
-    mechOsc.stop(now + 0.036);
-  }
-
-  playDryFire(): void {
-    if (!this.ctx || !this.outNode || this.volume <= 0.001) return;
-    if (this.ctx.state !== 'running') return;
-    const now = this.ctx.currentTime;
-    this.synthClick(now, 2400, 0.16, 0.02);
-  }
-
-  playEquip(weaponId: WeaponId): void {
-    if (!this.ctx || !this.outNode || this.volume <= 0.001) return;
-    if (this.ctx.state !== 'running') return;
-    const now = this.ctx.currentTime;
-    if (weaponId === 'rifle') {
-      this.synthClick(now, 950, 0.12, 0.035);
-      this.synthClick(now + 0.075, 1650, 0.14, 0.03);
-    } else {
-      this.synthClick(now, 1800, 0.12, 0.025);
-    }
-  }
-
-  playReloadCue(cue: ReloadCue, weaponId: WeaponId): void {
-    if (!this.ctx || !this.outNode || this.volume <= 0.001) return;
-    if (this.ctx.state !== 'running') return;
-    const now = this.ctx.currentTime;
-    const isRifle = weaponId === 'rifle';
-
-    if (cue === 'mag_out') {
-      this.synthClick(now, isRifle ? 780 : 1250, 0.18, 0.045);
-      this.synthClick(now + 0.04, isRifle ? 520 : 880, 0.12, 0.05);
-    } else if (cue === 'mag_in') {
-      this.synthClick(now, isRifle ? 620 : 980, 0.22, 0.04);
-      this.synthClick(now + 0.045, isRifle ? 1480 : 1950, 0.2, 0.035);
-    } else {
-      // Bolt rack / slide release
-      this.synthClick(now, isRifle ? 1500 : 2100, 0.2, 0.035);
-      this.synthClick(now + (isRifle ? 0.11 : 0.06), isRifle ? 2150 : 2800, 0.24, 0.04);
-    }
-  }
-
-  // --- Hit Feedback Sounds ---
-
-  playHitBody(): void {
-    if (!this.ctx || !this.outNode || this.volume <= 0.001) return;
-    if (this.ctx.state !== 'running') return;
-    const ctx = this.ctx;
-    const now = ctx.currentTime;
-
-    const osc = ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(190, now);
-    osc.frequency.exponentialRampToValueAtTime(68, now + 0.065);
-
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.36, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
-
-    osc.connect(g);
-    g.connect(this.outNode);
-    osc.start(now);
-    osc.stop(now + 0.08);
-  }
-
-  playHitHead(): void {
-    if (!this.ctx || !this.outNode || this.volume <= 0.001) return;
-    if (this.ctx.state !== 'running') return;
-    const ctx = this.ctx;
-    const now = ctx.currentTime;
-
-    // Iconic crisp metallic "tink!"
-    const freqs = [2450, 3920, 5680];
-    for (let i = 0; i < freqs.length; i++) {
-      const osc = ctx.createOscillator();
-      osc.type = i === 0 ? 'triangle' : 'sine';
-      osc.frequency.value = freqs[i]!;
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.24 / (i + 1), now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.11 - i * 0.02);
-      osc.connect(g);
-      g.connect(this.outNode);
-      osc.start(now);
-      osc.stop(now + 0.12);
-    }
-  }
-
-  playKillConfirm(): void {
-    if (!this.ctx || !this.outNode || this.volume <= 0.001) return;
-    if (this.ctx.state !== 'running') return;
-    const ctx = this.ctx;
-    const now = ctx.currentTime + 0.025;
-
-    // Crisp two-tone confirmation chime
-    const notes = [880, 1318.5];
-    for (let i = 0; i < notes.length; i++) {
-      const t = now + i * 0.045;
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.value = notes[i]!;
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.14, t);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
-      osc.connect(g);
-      g.connect(this.outNode);
-      osc.start(t);
-      osc.stop(t + 0.17);
-    }
-  }
-
-  private synthClick(time: number, freq: number, level: number, dur: number): void {
-    const ctx = this.ctx!;
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.value = freq;
-    bp.Q.value = 3.5;
-
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(level, time);
-    g.gain.exponentialRampToValueAtTime(0.001, time + dur);
-
-    src.connect(bp);
-    bp.connect(g);
-    g.connect(this.outNode!);
-    src.start(time, Math.random() * 0.2, dur + 0.01);
-  }
-
-  // --- Movement Audio ---
-
-  playFootstep(surface: SurfaceType): void {
-    if (!this.ctx || !this.outNode || !this.noiseBuffer || this.volume <= 0.001) return;
-    if (this.ctx.state !== 'running') return;
-
-    const now = this.ctx.currentTime;
-    const jitter = 0.92 + Math.random() * 0.16;
-
-    switch (surface) {
-      case 'concrete':
-        this.synthConcreteStep(now, jitter, 0.24);
-        break;
-      case 'metal':
-        this.synthMetalStep(now, jitter, 0.24);
-        break;
-      case 'wood':
-        this.synthWoodStep(now, jitter, 0.26);
-        break;
-      case 'gravel':
-        this.synthGravelStep(now, jitter, 0.22);
-        break;
-      case 'grass':
-        this.synthGrassStep(now, jitter, 0.22);
-        break;
-    }
-  }
-
-  playJump(): void {
-    if (!this.ctx || !this.outNode || !this.noiseBuffer || this.volume <= 0.001) return;
-    if (this.ctx.state !== 'running') return;
-    const now = this.ctx.currentTime;
-
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(320, now);
-    filter.frequency.exponentialRampToValueAtTime(780, now + 0.075);
-    filter.Q.value = 1.4;
-
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.11, now + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.outNode);
-
-    src.start(now);
-    src.stop(now + 0.1);
-  }
-
-  playLand(surface: SurfaceType, impactSpeed: number): void {
-    if (!this.ctx || !this.outNode || !this.noiseBuffer || this.volume <= 0.001) return;
-    if (this.ctx.state !== 'running') return;
-    const intensity = Math.min(1, Math.max(0.25, impactSpeed / 7.5));
-    const now = this.ctx.currentTime;
-
-    const osc = this.ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(115, now);
-    osc.frequency.exponentialRampToValueAtTime(38, now + 0.11);
-
-    const oscGain = ctxGain(this.ctx, 0.32 * intensity, now, 0.13);
-    osc.connect(oscGain);
-    oscGain.connect(this.outNode);
-    osc.start(now);
-    osc.stop(now + 0.14);
-
-    const jitter = 0.9 + Math.random() * 0.15;
-    if (surface === 'metal') this.synthMetalStep(now, jitter * 0.85, 0.34 * intensity);
-    else if (surface === 'wood') this.synthWoodStep(now, jitter * 0.85, 0.34 * intensity);
-    else if (surface === 'gravel') this.synthGravelStep(now, jitter, 0.34 * intensity);
-    else if (surface === 'grass') this.synthGrassStep(now, jitter, 0.28 * intensity);
-    else this.synthConcreteStep(now, jitter * 0.88, 0.32 * intensity);
-  }
-
-  private synthConcreteStep(now: number, jitter: number, level: number): void {
-    const ctx = this.ctx!;
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.value = 1150 * jitter;
-    filter.Q.value = 1.6;
-
-    const g = ctxGain(ctx, level, now, 0.045);
-    src.connect(filter);
-    filter.connect(g);
-    g.connect(this.outNode!);
-    src.start(now);
-    src.stop(now + 0.055);
-
-    const osc = ctx.createOscillator();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(140 * jitter, now);
-    osc.frequency.exponentialRampToValueAtTime(55, now + 0.045);
-    const og = ctxGain(ctx, level * 0.65, now, 0.045);
-    osc.connect(og);
-    og.connect(this.outNode!);
-    osc.start(now);
-    osc.stop(now + 0.06);
-  }
-
-  private synthMetalStep(now: number, jitter: number, level: number): void {
-    const ctx = this.ctx!;
-    const freqs = [410 * jitter, 890 * jitter, 1680 * jitter];
-    for (let i = 0; i < freqs.length; i++) {
-      const osc = ctx.createOscillator();
-      osc.type = i === 0 ? 'triangle' : 'sine';
-      osc.frequency.value = freqs[i]!;
-      const g = ctxGain(ctx, (level * 0.45) / (i + 1), now, 0.11 - i * 0.02);
-      osc.connect(g);
-      g.connect(this.outNode!);
-      osc.start(now);
-      osc.stop(now + 0.12);
-    }
-
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const hp = ctx.createBiquadFilter();
-    hp.type = 'highpass';
-    hp.frequency.value = 1800;
-    const ng = ctxGain(ctx, level * 0.5, now, 0.035);
-    src.connect(hp);
-    hp.connect(ng);
-    ng.connect(this.outNode!);
-    src.start(now);
-    src.stop(now + 0.045);
-  }
-
-  private synthWoodStep(now: number, jitter: number, level: number): void {
-    const ctx = this.ctx!;
-    const osc = ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(240 * jitter, now);
-    osc.frequency.exponentialRampToValueAtTime(110 * jitter, now + 0.075);
-
-    const g = ctxGain(ctx, level * 0.9, now, 0.085);
-    osc.connect(g);
-    g.connect(this.outNode!);
-    osc.start(now);
-    osc.stop(now + 0.09);
-
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.value = 650 * jitter;
-    bp.Q.value = 2.8;
-    const ng = ctxGain(ctx, level * 0.55, now, 0.05);
-    src.connect(bp);
-    bp.connect(ng);
-    ng.connect(this.outNode!);
-    src.start(now);
-    src.stop(now + 0.06);
-  }
-
-  private synthGravelStep(now: number, jitter: number, level: number): void {
-    const ctx = this.ctx!;
-    for (let i = 0; i < 3; i++) {
-      const t = now + i * 0.018;
-      const src = ctx.createBufferSource();
-      src.buffer = this.noiseBuffer;
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.value = (1900 + i * 700) * jitter;
-      bp.Q.value = 1.5;
-      const g = ctxGain(ctx, level * (0.7 - i * 0.15), t, 0.032);
-      src.connect(bp);
-      bp.connect(g);
-      g.connect(this.outNode!);
-      src.start(t, Math.random() * 0.2, 0.04);
-    }
-  }
-
-  private synthGrassStep(now: number, jitter: number, level: number): void {
-    const ctx = this.ctx!;
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.value = 2600 * jitter;
-    bp.Q.value = 0.8;
-
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(level * 0.65, now + 0.015);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
-
-    src.connect(bp);
-    bp.connect(g);
-    g.connect(this.outNode!);
-    src.start(now, Math.random() * 0.15, 0.11);
+    return buf;
   }
 }
 
-function ctxGain(ctx: AudioContext, peak: number, start: number, dur: number): GainNode {
-  const g = ctx.createGain();
-  g.gain.setValueAtTime(peak, start);
-  g.gain.exponentialRampToValueAtTime(0.001, start + dur);
-  return g;
+function makePrng(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), s | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }

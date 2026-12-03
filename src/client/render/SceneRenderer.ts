@@ -416,6 +416,7 @@ export class SceneRenderer {
   private readonly worldGroup = new THREE.Group();
   private readonly dummyVisuals = new Map<number, DummyVisual>();
   private horizontalFovDeg = 103;
+  private speedFovBonusDeg = 0;
   private zoomFactor = 1.0;
   private renderScale = 1.0;
 
@@ -477,9 +478,14 @@ export class SceneRenderer {
     return this.renderer.domElement;
   }
 
-  setZoomFactor(zoom: number): void {
-    if (Math.abs(zoom - this.zoomFactor) > 1e-4) {
-      this.zoomFactor = Math.max(1.0, zoom);
+  setZoomAndSpeedFov(zoom: number, speedBonusDeg: number): void {
+    const nextZoom = Math.max(1.0, zoom);
+    if (
+      Math.abs(nextZoom - this.zoomFactor) > 1e-4 ||
+      Math.abs(speedBonusDeg - this.speedFovBonusDeg) > 1e-3
+    ) {
+      this.zoomFactor = nextZoom;
+      this.speedFovBonusDeg = speedBonusDeg;
       this.updateCameraFov();
     }
   }
@@ -503,7 +509,7 @@ export class SceneRenderer {
 
   private updateCameraFov(): void {
     const aspect = this.camera.aspect;
-    const effHorizontal = this.horizontalFovDeg / this.zoomFactor;
+    const effHorizontal = (this.horizontalFovDeg + this.speedFovBonusDeg) / this.zoomFactor;
     const hRad = degToRad(effHorizontal);
     const vRad = 2 * Math.atan(Math.tan(hRad * 0.5) / Math.max(aspect, 0.1));
     this.camera.fov = radToDeg(vRad);

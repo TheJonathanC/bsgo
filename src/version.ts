@@ -1,2 +1,2 @@
-export const APP_VERSION = 'v0.2.0';
-export const APP_BUILD_LABEL = 'Guns & Firing Range';
+export const APP_VERSION = 'v0.3.0';
+export const APP_BUILD_LABEL = 'Fast Feel · Realistic Guns · Audio v2';

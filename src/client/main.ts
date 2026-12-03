@@ -61,6 +61,9 @@ function bootstrap(): void {
   let simTick = 0;
   let accumulator = 0;
   let lastFrameMs = performance.now();
+  let smoothSpeedFov = 0;
+  let landDipY = 0;
+  let landDipVel = 0;
 
   const muzzleWorldScratch = new THREE.Vector3();
   const ejectWorldScratch = new THREE.Vector3();
@@ -205,9 +208,12 @@ function bootstrap(): void {
         refillReserveAmmo(currWeapon);
       }
 
-      // 4. Movement audio
+      // 4. Movement audio & crisp landing dip
       if (currState.jumpedThisTick) sound.playJump();
-      if (currState.landedThisTick) sound.playLand(currState.groundSurface, currState.landImpactSpeed);
+      if (currState.landedThisTick) {
+        sound.playLand(currState.groundSurface, currState.landImpactSpeed);
+        landDipVel -= Math.min(1.4, currState.landImpactSpeed * 0.22);
+      }
       if (currState.footstepThisTick) sound.playFootstep(currState.groundSurface);
 
       // 5. Weapon audio, hitscan & VFX
@@ -225,7 +231,6 @@ function bootstrap(): void {
         sound.playGunshot(shot.weaponId);
         viewmodel.triggerFire(shot.weaponId);
 
-        // Compute shot ray using latest live mouse angle (matches build plan: shot uses latest view angle)
         const baseYaw = input.getLiveYaw();
         const basePitch = input.getLivePitch();
         const shotPitch = basePitch + shot.rayPitchOffsetRad;
@@ -249,7 +254,6 @@ function bootstrap(): void {
           dummies,
         );
 
-        // Sync main camera briefly so muzzle/ejection world points match shot origin
         renderer.camera.position.set(eyePose.x, eyePose.y, eyePose.z);
         renderer.camera.rotation.set(basePitch, baseYaw, eyePose.roll, 'YXZ');
         renderer.camera.updateMatrixWorld();
@@ -298,6 +302,12 @@ function bootstrap(): void {
       accumulator = 0;
     }
 
+    // Critically damped landing camera dip spring (~100 ms recovery)
+    const dipOmega = 32;
+    const dipAccel = -dipOmega * dipOmega * landDipY - 2 * dipOmega * landDipVel;
+    landDipVel += dipAccel * frameSec;
+    landDipY += landDipVel * frameSec;
+
     const alpha = accumulator / TICK_DT;
     const interpState = interpolatePlayerState(prevState, currState, alpha);
 
@@ -306,17 +316,24 @@ function bootstrap(): void {
     const liveYaw = input.getLiveYaw() + camRecoil.yawRad;
     const livePitch = Math.max(-1.55, Math.min(1.55, input.getLivePitch() + camRecoil.pitchRad));
     const pose = getCameraPose(interpState, tunables, liveYaw, livePitch);
+    pose.y += landDipY;
 
-    // Smooth ADS FOV zoom on world camera (viewmodel stays locked at 54° FOV!)
+    // Smooth ADS FOV zoom + dynamic run-speed FOV kick (+2.0° at sprint/run)
+    const hSpeed = len2(currState.vx, currState.vz);
+    const targetSpeedFov =
+      currWeapon.adsFraction < 0.1
+        ? Math.min(2.2, Math.max(0, (hSpeed - tunables.walkSpeed) / Math.max(1, tunables.runSpeed - tunables.walkSpeed)) * 2.2)
+        : 0;
+    smoothSpeedFov += (targetSpeedFov - smoothSpeedFov) * (1 - Math.exp(-frameSec * 12));
+
     const activeSpec = WEAPONS[currWeapon.active];
     const zoom = 1 + (activeSpec.adsZoom - 1) * currWeapon.adsFraction;
-    renderer.setZoomFactor(zoom);
+    renderer.setZoomAndSpeedFov(zoom, smoothSpeedFov);
 
     // Sync dummies, VFX, and spring-animated viewmodel
     renderer.syncDummies(dummies);
     effects.update(frameSec);
 
-    const hSpeed = len2(currState.vx, currState.vz);
     const rightX = Math.cos(liveYaw);
     const rightZ = -Math.sin(liveYaw);
     const strafeRightVel = currState.vx * rightX + currState.vz * rightZ;

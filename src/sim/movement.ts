@@ -784,11 +784,11 @@ export function stepPlayer(
         }
         groundSurface = downSweep.surface;
 
-        // Landing speed penalty after > 0.3 s airborne
+        // Brief landing speed penalty after > 0.35 s airborne
         if (airTime >= tunables.landingPenaltyMinAirTime) {
           vx *= tunables.landingSpeedRetention;
           vz *= tunables.landingSpeedRetention;
-          landingPenaltyTimer = 0.12;
+          landingPenaltyTimer = 0.06;
         }
         airTime = 0;
       } else {

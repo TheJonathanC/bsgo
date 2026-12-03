@@ -53,20 +53,20 @@ export interface TunableSpec {
 }
 
 export const TUNABLE_SPECS: readonly TunableSpec[] = [
-  { key: 'runSpeed', label: 'Run speed', group: 'Speed', unit: 'm/s', min: 3.0, max: 10.0, step: 0.05, defaultValue: 6.75 },
-  { key: 'walkSpeed', label: 'Walk speed', group: 'Speed', unit: 'm/s', min: 1.5, max: 6.0, step: 0.05, defaultValue: 3.8 },
-  { key: 'crouchSpeed', label: 'Crouch speed', group: 'Speed', unit: 'm/s', min: 1.0, max: 5.0, step: 0.05, defaultValue: 2.9 },
+  { key: 'runSpeed', label: 'Run speed', group: 'Speed', unit: 'm/s', min: 3.0, max: 11.0, step: 0.05, defaultValue: 7.6 },
+  { key: 'walkSpeed', label: 'Walk speed', group: 'Speed', unit: 'm/s', min: 1.5, max: 6.5, step: 0.05, defaultValue: 4.3 },
+  { key: 'crouchSpeed', label: 'Crouch speed', group: 'Speed', unit: 'm/s', min: 1.0, max: 5.5, step: 0.05, defaultValue: 3.4 },
 
-  { key: 'groundAccel', label: 'Ground accel', group: 'Ground', unit: '', min: 2.0, max: 25.0, step: 0.5, defaultValue: 11.5 },
-  { key: 'friction', label: 'Friction', group: 'Ground', unit: '', min: 1.0, max: 15.0, step: 0.25, defaultValue: 6.0 },
-  { key: 'stopSpeed', label: 'Stop speed', group: 'Ground', unit: 'm/s', min: 0.2, max: 5.0, step: 0.1, defaultValue: 2.0 },
+  { key: 'groundAccel', label: 'Ground accel', group: 'Ground', unit: '', min: 4.0, max: 28.0, step: 0.5, defaultValue: 16.0 },
+  { key: 'friction', label: 'Friction', group: 'Ground', unit: '', min: 1.0, max: 16.0, step: 0.25, defaultValue: 7.5 },
+  { key: 'stopSpeed', label: 'Stop speed', group: 'Ground', unit: 'm/s', min: 0.2, max: 5.0, step: 0.1, defaultValue: 2.2 },
 
-  { key: 'jumpVelocity', label: 'Jump velocity', group: 'Air & Jump', unit: 'm/s', min: 2.0, max: 8.0, step: 0.1, defaultValue: 4.6 },
-  { key: 'gravity', label: 'Gravity', group: 'Air & Jump', unit: 'm/s²', min: 6.0, max: 25.0, step: 0.5, defaultValue: 13.0 },
-  { key: 'airAccel', label: 'Air accel', group: 'Air & Jump', unit: '', min: 0.0, max: 15.0, step: 0.25, defaultValue: 5.5 },
-  { key: 'airMaxSpeed', label: 'Air max speed', group: 'Air & Jump', unit: 'm/s', min: 0.0, max: 4.5, step: 0.1, defaultValue: 2.4 },
-  { key: 'landingPenaltyMinAirTime', label: 'Landing penalty air time', group: 'Air & Jump', unit: 's', min: 0.1, max: 1.0, step: 0.05, defaultValue: 0.3 },
-  { key: 'landingSpeedRetention', label: 'Landing speed retention', group: 'Air & Jump', unit: '×', min: 0.3, max: 1.0, step: 0.02, defaultValue: 0.72 },
+  { key: 'jumpVelocity', label: 'Jump velocity', group: 'Air & Jump', unit: 'm/s', min: 2.5, max: 9.0, step: 0.1, defaultValue: 5.8 },
+  { key: 'gravity', label: 'Gravity', group: 'Air & Jump', unit: 'm/s²', min: 8.0, max: 30.0, step: 0.5, defaultValue: 20.0 },
+  { key: 'airAccel', label: 'Air accel', group: 'Air & Jump', unit: '', min: 0.0, max: 16.0, step: 0.25, defaultValue: 8.0 },
+  { key: 'airMaxSpeed', label: 'Air max speed', group: 'Air & Jump', unit: 'm/s', min: 0.0, max: 5.0, step: 0.1, defaultValue: 3.0 },
+  { key: 'landingPenaltyMinAirTime', label: 'Landing penalty air time', group: 'Air & Jump', unit: 's', min: 0.1, max: 1.0, step: 0.05, defaultValue: 0.35 },
+  { key: 'landingSpeedRetention', label: 'Landing speed retention', group: 'Air & Jump', unit: '×', min: 0.4, max: 1.0, step: 0.02, defaultValue: 0.88 },
 
   { key: 'stepHeight', label: 'Step height', group: 'Traversal', unit: 'm', min: 0.04, max: 0.64, step: 0.02, defaultValue: 0.4 },
   { key: 'maxWalkableSlopeDeg', label: 'Max walkable slope', group: 'Traversal', unit: '°', min: 20, max: 65, step: 1, defaultValue: 46 },
@@ -77,10 +77,10 @@ export const TUNABLE_SPECS: readonly TunableSpec[] = [
   { key: 'crouchedHeight', label: 'Crouched height', group: 'Bean & Peek', unit: 'm', min: 0.9, max: 1.5, step: 0.02, defaultValue: 1.3 },
   { key: 'standingEyeHeight', label: 'Standing eye height', group: 'Bean & Peek', unit: 'm', min: 1.2, max: 1.9, step: 0.02, defaultValue: 1.62 },
   { key: 'crouchedEyeHeight', label: 'Crouched eye height', group: 'Bean & Peek', unit: 'm', min: 0.7, max: 1.36, step: 0.02, defaultValue: 1.12 },
-  { key: 'crouchDuration', label: 'Crouch transition', group: 'Bean & Peek', unit: 's', min: 0.04, max: 0.3, step: 0.01, defaultValue: 0.11 },
+  { key: 'crouchDuration', label: 'Crouch transition', group: 'Bean & Peek', unit: 's', min: 0.04, max: 0.3, step: 0.01, defaultValue: 0.08 },
   { key: 'leanDistance', label: 'Lean offset', group: 'Bean & Peek', unit: 'm', min: 0.1, max: 0.6, step: 0.01, defaultValue: 0.35 },
   { key: 'leanRollDeg', label: 'Lean roll', group: 'Bean & Peek', unit: '°', min: 0, max: 20, step: 0.5, defaultValue: 8.0 },
-  { key: 'leanDuration', label: 'Lean transition', group: 'Bean & Peek', unit: 's', min: 0.04, max: 0.3, step: 0.01, defaultValue: 0.12 },
+  { key: 'leanDuration', label: 'Lean transition', group: 'Bean & Peek', unit: 's', min: 0.04, max: 0.3, step: 0.01, defaultValue: 0.085 },
   { key: 'accurateSpeedThreshold', label: 'Accurate dead zone', group: 'Bean & Peek', unit: 'm/s', min: 0.05, max: 0.5, step: 0.05, defaultValue: 0.1 },
 ];
 

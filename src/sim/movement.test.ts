@@ -145,7 +145,7 @@ describe('sim/ deterministic 64 Hz movement & collision', () => {
       );
       const speed = len2(state.vx, state.vz);
       if (!state.grounded && speed > maxAirSpeed) maxAirSpeed = speed;
-      if (state.landedThisTick && speed < prevSpeed * 0.85) {
+      if (state.landedThisTick && speed < prevSpeed * 0.94) {
         sawLandingPenalty = true;
       }
     }
@@ -160,13 +160,13 @@ describe('sim/ deterministic 64 Hz movement & collision', () => {
 
     // 1) Climb 0.20 m stairs at x = 10, z = -13 -> -21 (facing -Z, yaw = 0)
     let s20 = { ...createInitialPlayerState(world), x: 10, y: 0, z: -13.5 };
-    s20 = runTicks(s20, 95, world, tunables, () => ({ moveForward: 1 }));
+    s20 = runTicks(s20, 75, world, tunables, () => ({ moveForward: 1 }));
     expect(s20.y).toBeCloseTo(2.0, 1);
     expect(s20.grounded).toBe(true);
 
     // Walk back down the 0.20 m stairs and confirm ground-snap keeps bean grounded
     let airborneTicks = 0;
-    for (let i = 0; i < 95; i++) {
+    for (let i = 0; i < 75; i++) {
       s20 = stepPlayer(s20, makeInput(s20.tick + 1, { moveForward: -1 }), world, tunables);
       if (!s20.grounded) airborneTicks++;
     }
@@ -175,7 +175,7 @@ describe('sim/ deterministic 64 Hz movement & collision', () => {
 
     // 2) Climb 0.38 m stairs at x = 16 (<= 0.40 m step height)
     let s38 = { ...createInitialPlayerState(world), x: 16, y: 0, z: -13.5 };
-    s38 = runTicks(s38, 100, world, tunables, () => ({ moveForward: 1 }));
+    s38 = runTicks(s38, 75, world, tunables, () => ({ moveForward: 1 }));
     expect(s38.y).toBeCloseTo(1.9, 1);
 
     // 3) Blocked by 0.46 m curb at x = 22, z = -15
@@ -191,17 +191,17 @@ describe('sim/ deterministic 64 Hz movement & collision', () => {
 
     // 20° ramp at x = -24, z = -16..-22
     let r20 = { ...createInitialPlayerState(world), x: -24, y: 0, z: -14.5 };
-    r20 = runTicks(r20, 110, world, tunables, () => ({ moveForward: 1 }));
+    r20 = runTicks(r20, 82, world, tunables, () => ({ moveForward: 1 }));
     expect(r20.y).toBeGreaterThan(2.0);
 
     // 44° ramp at x = -14, z = -16..-20 (walkable limit < 46°)
     let r44 = { ...createInitialPlayerState(world), x: -14, y: 0, z: -14.5 };
-    r44 = runTicks(r44, 110, world, tunables, () => ({ moveForward: 1 }));
+    r44 = runTicks(r44, 82, world, tunables, () => ({ moveForward: 1 }));
     expect(r44.y).toBeGreaterThan(3.5);
 
     // 52° ramp at x = -9, z = -16..-19.2 (unwalkable > 46°)
     let r52 = { ...createInitialPlayerState(world), x: -9, y: 0, z: -14.5 };
-    r52 = runTicks(r52, 110, world, tunables, () => ({ moveForward: 1 }));
+    r52 = runTicks(r52, 82, world, tunables, () => ({ moveForward: 1 }));
     expect(r52.y).toBeLessThan(0.6);
   });
 
@@ -212,7 +212,7 @@ describe('sim/ deterministic 64 Hz movement & collision', () => {
     // Low ceiling tunnel (1.50 m clearance) at x = -5.5, z = 20..29
     let ct = { ...createInitialPlayerState(world), x: -5.5, y: 0, z: 18.5, yaw: Math.PI };
     // Crouch and walk into tunnel (+Z since yaw = PI)
-    ct = runTicks(ct, 90, world, tunables, () => ({
+    ct = runTicks(ct, 80, world, tunables, () => ({
       moveForward: 1,
       yawQ: quantizeYaw(Math.PI),
       buttons: InputButton.CROUCH,
@@ -229,15 +229,16 @@ describe('sim/ deterministic 64 Hz movement & collision', () => {
 
     // Crouch-jump onto 1.15 m box at (24.5, 14), size 2.8 x 2.8 -> z in [12.6, 15.4]
     let cj = { ...createInitialPlayerState(world), x: 24.5, y: 0, z: 10.5, yaw: Math.PI };
-    // Run toward box, jump near edge, crouch in air to lift feet!
-    cj = runTicks(cj, 75, world, tunables, (tick, s) => {
-      const nearBox = s.z > 11.4;
+    // Run toward box, jump near edge, crouch in air to lift feet, stop once landed!
+    cj = runTicks(cj, 62, world, tunables, (tick, s) => {
+      const nearBox = s.z > 11.2;
       const inAir = !s.grounded;
+      const onBox = s.grounded && s.y > 1.0;
       let buttons = 0;
       if (nearBox && s.grounded && s.y < 0.1) buttons |= InputButton.JUMP;
-      if (inAir && tick > 10) buttons |= InputButton.CROUCH;
+      if (inAir && tick > 8) buttons |= InputButton.CROUCH;
       return {
-        moveForward: 1,
+        moveForward: onBox ? 0 : 1,
         yawQ: quantizeYaw(Math.PI),
         buttons,
       };

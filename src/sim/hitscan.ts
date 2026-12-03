@@ -286,7 +286,7 @@ export function resolveHitscanShot(
     let killed = false;
     if (hitDummy.hp <= 0) {
       hitDummy.alive = false;
-      hitDummy.respawnTimerSec = 1.25;
+      hitDummy.respawnTimerSec = 0.75;
       killed = true;
     }
 

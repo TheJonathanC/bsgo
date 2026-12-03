@@ -74,14 +74,14 @@ describe('sim/ weapons, recoil, spread, and hitboxes', () => {
     expect(computeWeaponSpreadDeg(WEAPONS.pistol, 0, true, 0, 0, 0, tunables)).toBeCloseTo(0.4, 4);
 
     // Moving at runSpeed adds 6.0 deg (rifle) / 3.0 deg (pistol)
-    expect(computeWeaponSpreadDeg(WEAPONS.rifle, 6.75, true, 0, 0, 0, tunables)).toBeCloseTo(6.25, 2);
-    expect(computeWeaponSpreadDeg(WEAPONS.pistol, 6.75, true, 0, 0, 0, tunables)).toBeCloseTo(3.4, 2);
+    expect(computeWeaponSpreadDeg(WEAPONS.rifle, tunables.runSpeed, true, 0, 0, 0, tunables)).toBeCloseTo(6.25, 2);
+    expect(computeWeaponSpreadDeg(WEAPONS.pistol, tunables.runSpeed, true, 0, 0, 0, tunables)).toBeCloseTo(3.4, 2);
 
     // ADS reduces spread by 25% (rifle) / 15% (pistol)
     expect(computeWeaponSpreadDeg(WEAPONS.rifle, 0, true, 1, 0, 0, tunables)).toBeCloseTo(0.25 * 0.75, 4);
     expect(computeWeaponSpreadDeg(WEAPONS.pistol, 0, true, 1, 0, 0, tunables)).toBeCloseTo(0.4 * 0.85, 4);
 
-    // Pistol rapid tapping inside 0.3 s adds 0.6 deg spam bloom per shot
+    // Pistol rapid tapping inside spam window adds 0.6 deg spam bloom per shot
     const rng = new SeededRng(9);
     let p = createInitialWeaponState('pistol');
     const fireTap = (tick: number): void => {
@@ -92,7 +92,7 @@ describe('sim/ weapons, recoil, spread, and hitboxes', () => {
     for (let t = 3; t <= 10; t++) {
       p = stepWeapon(p, createNeutralInput(t), {}, 0, 0, true, tunables, rng).state;
     }
-    fireTap(11); // ~0.156s later -> inside 0.3s spam window
+    fireTap(11);
     expect(p.spamBloomDeg).toBeCloseTo(0.6, 2);
   });
 
@@ -134,7 +134,6 @@ describe('sim/ weapons, recoil, spread, and hitboxes', () => {
     expect(d20.alive).toBe(false);
 
     // Head-glitch dummy (id 3 at x=5.2, z=-20.6) behind 1.32m crate at z=-19.2:
-    // Body shot at y=1.0 hits the WOOD crate (occluded!), head shot at y=1.59 kills dummy!
     const dCover = dummies[2]!;
     const blockedBody = resolveHitscanShot(dCover.x, 1.0, -10, 0, 0, -1, 'rifle', world, dummies);
     expect(blockedBody.hitKind).toBe('world');
@@ -151,7 +150,7 @@ describe('sim/ weapons, recoil, spread, and hitboxes', () => {
     const rng = new SeededRng(5);
     let w = createInitialWeaponState('pistol');
 
-    // Fire 1 shot -> 16/17 -> tactical reload (1.6 s)
+    // Fire 1 shot -> 16/17 -> tactical reload
     w = stepWeapon(w, { ...createNeutralInput(1), buttons: InputButton.FIRE }, {}, 0, 0, true, tunables, rng).state;
     expect(w.slots.pistol.ammoInMag).toBe(16);
 
@@ -159,18 +158,19 @@ describe('sim/ weapons, recoil, spread, and hitboxes', () => {
     w = startRel.state;
     expect(startRel.events.reloadStarted).toBe(true);
     expect(startRel.events.reloadEmpty).toBe(false);
-    expect(w.reloadDurationSec).toBeCloseTo(1.6, 3);
+    expect(w.reloadDurationSec).toBeCloseTo(WEAPONS.pistol.reloadTacticalSec, 3);
 
-    // Advance 1.65 s -> reload finishes
-    for (let t = 3; t <= 112; t++) {
+    // Advance past reload duration -> reload finishes
+    const ticksNeeded = Math.ceil(WEAPONS.pistol.reloadTacticalSec * TICK_RATE) + 4;
+    for (let t = 3; t <= 3 + ticksNeeded; t++) {
       w = stepWeapon(w, createNeutralInput(t), {}, 0, 0, true, tunables, rng).state;
     }
     expect(w.slots.pistol.ammoInMag).toBe(17);
     expect(w.slots.pistol.reserveAmmo).toBe(50);
 
-    // Switch to rifle -> 1.0 s equip time
-    const sw = stepWeapon(w, createNeutralInput(113), { switchTo: 'rifle' }, 0, 0, true, tunables, rng);
+    // Switch to rifle -> matches WEAPONS.rifle.equipTimeSec
+    const sw = stepWeapon(w, createNeutralInput(150), { switchTo: 'rifle' }, 0, 0, true, tunables, rng);
     expect(sw.state.active).toBe('rifle');
-    expect(sw.state.equipDurationSec).toBe(1.0);
+    expect(sw.state.equipDurationSec).toBe(WEAPONS.rifle.equipTimeSec);
   });
 });
