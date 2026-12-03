@@ -288,4 +288,55 @@ describe('sim/ deterministic 64 Hz movement & collision', () => {
     }));
     expect(wedge.x).toBeLessThan(stuckX - 1.5);
   });
+
+  it('supports responsive midair left/right strafing and air-strafe curving without bhop speed gain', () => {
+    const world = createTestBoxMap();
+    const tunables = createDefaultTunables();
+
+    // 1) Standing jump + strafe right (D) midair -> meaningful sideways velocity & displacement
+    let s = createInitialPlayerState(world);
+    s = stepPlayer(s, makeInput(1, { buttons: InputButton.JUMP }), world, tunables);
+    expect(s.grounded).toBe(false);
+    s = runTicks(s, 30, world, tunables, () => ({ moveRight: 1 }));
+    expect(s.vx).toBeGreaterThanOrEqual(2.0);
+    expect(s.x).toBeGreaterThan(0.8);
+
+    // 2) Forward run -> jump -> hold D + smoothly turn mouse right (air-strafe curve)
+    let curve = createInitialPlayerState(world);
+    curve = runTicks(curve, 50, world, tunables, () => ({ moveForward: 1 }));
+    curve = stepPlayer(curve, makeInput(curve.tick + 1, { moveForward: 1, buttons: InputButton.JUMP }), world, tunables);
+
+    let yaw = 0;
+    for (let i = 0; i < 36; i++) {
+      yaw -= 0.04; // smooth turn right in radians per tick
+      curve = stepPlayer(
+        curve,
+        makeInput(curve.tick + 1, {
+          moveRight: 1,
+          yawQ: quantizeYaw(yaw),
+        }),
+        world,
+        tunables,
+      );
+      expect(len2(curve.vx, curve.vz)).toBeLessThanOrEqual(tunables.runSpeed + 0.01);
+    }
+    // Velocity heading should have curved strongly toward +X (> 45 deg off -Z)
+    expect(curve.vx).toBeGreaterThan(4.5);
+  });
+
+  it('builds every OBB collider with a right-handed orthonormal basis (det = +1)', () => {
+    const world = createTestBoxMap();
+    const obbs = world.colliders.filter((c) => c.kind === 'obb');
+    expect(obbs.length).toBeGreaterThan(0);
+
+    for (const o of obbs) {
+      const { axisX: x, axisY: y, axisZ: z } = o;
+      // Cross(X, Y) dot Z must equal +1 (right-handed rotation, never a reflection)
+      const cx = x.y * y.z - x.z * y.y;
+      const cy = x.z * y.x - x.x * y.z;
+      const cz = x.x * y.y - x.y * y.x;
+      const det = cx * z.x + cy * z.y + cz * z.z;
+      expect(det).toBeCloseTo(1.0, 5);
+    }
+  });
 });

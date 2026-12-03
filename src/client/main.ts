@@ -107,6 +107,9 @@ function bootstrap(): void {
     onResume: () => {
       input.requestPointerLock();
     },
+    onPlayFullscreen: () => {
+      input.requestFullscreenAndPlay();
+    },
     onOpenSettings: () => {
       hud.setPaused(false);
       settingsModal.show();

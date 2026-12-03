@@ -285,13 +285,13 @@ class WorldBuilder {
     const rx = Math.cos(yawRad);
     const rz = -Math.sin(yawRad);
 
-    // Local axes of the ramp OBB:
+    // Right-handed local axes of the ramp OBB (det = +1):
     // axisX = width direction (right)
-    // axisZ = up-slope direction along ramp surface
     // axisY = outward surface normal of the ramp top face
+    // axisZ = cross(axisX, axisY) = down-slope direction along ramp surface
     const axisX: Vec3 = { x: rx, y: 0, z: rz };
-    const axisZ: Vec3 = { x: fx * cosSlope, y: sinSlope, z: fz * cosSlope };
     const axisY: Vec3 = { x: -fx * sinSlope, y: cosSlope, z: -fz * sinSlope };
+    const axisZ: Vec3 = { x: -fx * cosSlope, y: -sinSlope, z: -fz * cosSlope };
 
     // Top-surface midpoint sits at start + 0.5*run*forward + 0.5*rise*up
     const topMidX = startX + fx * (run * 0.5);
@@ -512,8 +512,8 @@ export function createTestBoxMap(): World {
   b.addAabb(15, 1.25, 19.0, 30.5, 1.45, 22.0, 'metal', C_METAL, 'catwalk-deck');
   b.addBoxCenter(16.0, 0, 20.5, 0.4, 1.25, 0.4, 'metal', C_TRIM);
   b.addBoxCenter(29.5, 0, 20.5, 0.4, 1.25, 0.4, 'metal', C_TRIM);
-  // Ramp back down from catwalk
-  b.addRamp(15.0, 0, 25.5, 0, 2.8, 3.5, 1.45, 0.35, 'metal', C_METAL, 'catwalk-ramp');
+  // Ramp back down from catwalk (flush with x = 15.0..17.8)
+  b.addRamp(16.4, 0, 25.5, 0, 2.8, 3.5, 1.45, 0.35, 'metal', C_METAL, 'catwalk-ramp');
 
   // --- 6. Crouch Tunnel & Ceiling Clearance (South: x = -12..6, z = 19..30) ---
   // Tunnel A: 1.50 m ceiling (standing = 1.80 m blocked, crouched = 1.30 m passes)

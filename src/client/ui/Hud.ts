@@ -3,6 +3,7 @@ import { ClientSettings, formatKeyCode } from '../settings';
 
 export interface HudCallbacks {
   onResume: () => void;
+  onPlayFullscreen: () => void;
   onOpenSettings: () => void;
   onOpenTunables: () => void;
   onResetSpawn: () => void;
@@ -117,17 +118,22 @@ export class Hud {
       <div class="pause-badge">Phase 1 · Movement Test Gym</div>
       <h1 class="pause-title">BSGO — Bean FPS</h1>
       <p class="pause-sub">
-        64 Hz deterministic movement sandbox. Test counter-strafing, stairs &amp; curbs,
-        46° ramp limits, crouch-jumps, low-ceiling clearance, and Q/E wall-clamped leaning.
+        64 Hz deterministic movement sandbox. Test counter-strafing, midair strafing,
+        stairs &amp; curbs, 46° ramp limits, crouch-jumps, low ceilings, and Q/E leaning.
       </p>
     `;
 
     const actions = document.createElement('div');
     actions.className = 'pause-actions';
 
+    const fullscreenBtn = document.createElement('button');
+    fullscreenBtn.className = 'btn btn-primary';
+    fullscreenBtn.textContent = 'Play Fullscreen (Locks Browser Shortcuts)';
+    fullscreenBtn.addEventListener('click', callbacks.onPlayFullscreen);
+
     const resumeBtn = document.createElement('button');
-    resumeBtn.className = 'btn btn-primary';
-    resumeBtn.textContent = 'Click to Play (Lock Mouse)';
+    resumeBtn.className = 'btn';
+    resumeBtn.textContent = 'Play Windowed (Lock Mouse)';
     resumeBtn.addEventListener('click', callbacks.onResume);
 
     const row = document.createElement('div');
@@ -153,7 +159,7 @@ export class Hud {
       callbacks.onResume();
     });
 
-    actions.append(resumeBtn, row, resetBtn);
+    actions.append(fullscreenBtn, resumeBtn, row, resetBtn);
 
     this.controlsSummaryEl = document.createElement('div');
     this.controlsSummaryEl.className = 'controls-summary';

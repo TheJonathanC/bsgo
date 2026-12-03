@@ -11,6 +11,38 @@ import { BindAction, ClientSettings, getRadiansPerMouseCount } from '../settings
 
 const MAX_PITCH_RAD = (89 * Math.PI) / 180;
 
+interface NavigatorWithKeyboardLock extends Navigator {
+  keyboard?: {
+    lock?: (keyCodes?: string[]) => Promise<void>;
+    unlock?: () => void;
+  };
+}
+
+const LOCKED_KEYBOARD_CODES = [
+  'KeyW',
+  'KeyA',
+  'KeyS',
+  'KeyD',
+  'KeyQ',
+  'KeyE',
+  'KeyR',
+  'KeyF',
+  'KeyT',
+  'KeyC',
+  'Space',
+  'ControlLeft',
+  'ControlRight',
+  'ShiftLeft',
+  'ShiftRight',
+  'AltLeft',
+  'AltRight',
+  'Tab',
+  'Digit1',
+  'Digit2',
+  'F3',
+  'F4',
+];
+
 export interface InputCallbacks {
   onPointerLockChange: (locked: boolean) => void;
   onToggleDebug: () => void;
@@ -27,6 +59,7 @@ export class InputManager {
   private readonly keysDown = new Set<string>();
   private pointerLocked = false;
   private rawMouseSupported = false;
+  private keyboardLocked = false;
 
   // Live unquantized camera orientation updated immediately on every mousemove event
   private yaw = 0;
@@ -47,10 +80,17 @@ export class InputManager {
     this.settings = settings;
     this.callbacks = callbacks;
 
-    window.addEventListener('keydown', this.handleKeyDown, { passive: false });
-    window.addEventListener('keyup', this.handleKeyUp);
+    // Capture phase prevents browser/Vivaldi page shortcuts from firing before the game handles keys
+    window.addEventListener('keydown', this.handleKeyDown, { capture: true, passive: false });
+    window.addEventListener('keyup', this.handleKeyUp, { capture: true, passive: false });
+    window.addEventListener('keypress', this.handleKeyPress, { capture: true, passive: false });
+    window.addEventListener('contextmenu', this.handleContextMenu, { capture: true });
+    window.addEventListener('wheel', this.handleWheel, { capture: true, passive: false });
+    window.addEventListener('mousedown', this.handleMouseDown, { capture: true });
+    window.addEventListener('auxclick', this.handleAuxClick, { capture: true });
     window.addEventListener('blur', this.handleBlur);
     document.addEventListener('pointerlockchange', this.handlePointerLockChange);
+    document.addEventListener('fullscreenchange', this.handleFullscreenChange);
     document.addEventListener('mousemove', this.handleMouseMove);
   }
 
@@ -79,6 +119,10 @@ export class InputManager {
 
   isRawMouseActive(): boolean {
     return this.rawMouseSupported && this.pointerLocked;
+  }
+
+  isKeyboardLocked(): boolean {
+    return this.keyboardLocked;
   }
 
   requestPointerLock(): void {
@@ -111,6 +155,50 @@ export class InputManager {
     }
   }
 
+  /**
+   * Enters Fullscreen, engages the Keyboard Lock API (blocking browser-reserved Ctrl+W / Ctrl+T / Ctrl+R),
+   * and acquires raw Pointer Lock.
+   */
+  requestFullscreenAndPlay(): void {
+    this.callbacks.onUserGesture();
+    const root = document.documentElement;
+    if (!document.fullscreenElement && root.requestFullscreen) {
+      void root
+        .requestFullscreen()
+        .then(() => this.tryLockKeyboard())
+        .catch(() => {
+          // Proceed with pointer lock even if fullscreen was declined
+        })
+        .finally(() => {
+          this.requestPointerLock();
+        });
+    } else {
+      void this.tryLockKeyboard();
+      this.requestPointerLock();
+    }
+  }
+
+  private async tryLockKeyboard(): Promise<void> {
+    const nav = navigator as NavigatorWithKeyboardLock;
+    if (!nav.keyboard?.lock) return;
+    try {
+      await nav.keyboard.lock(LOCKED_KEYBOARD_CODES);
+      this.keyboardLocked = true;
+    } catch {
+      this.keyboardLocked = false;
+    }
+  }
+
+  private unlockKeyboard(): void {
+    const nav = navigator as NavigatorWithKeyboardLock;
+    try {
+      nav.keyboard?.unlock?.();
+    } catch {
+      // Ignore
+    }
+    this.keyboardLocked = false;
+  }
+
   exitPointerLock(): void {
     if (document.pointerLockElement) {
       document.exitPointerLock();
@@ -127,6 +215,12 @@ export class InputManager {
 
   private isActionDown(action: BindAction): boolean {
     return this.keysDown.has(this.settings.keybinds[action]);
+  }
+
+  private isTypingInEditableElement(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    const tag = target.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
   }
 
   /**
@@ -197,6 +291,36 @@ export class InputManager {
     this.pitch = clamp(this.pitch - dy * radPerCount, -MAX_PITCH_RAD, MAX_PITCH_RAD);
   };
 
+  private handleContextMenu = (e: MouseEvent): void => {
+    // Always suppress browser right-click menu on the game page
+    e.preventDefault();
+  };
+
+  private handleWheel = (e: WheelEvent): void => {
+    if (this.pointerLocked) {
+      e.preventDefault();
+    }
+  };
+
+  private handleMouseDown = (e: MouseEvent): void => {
+    if (this.pointerLocked && (e.button === 1 || e.button === 2 || e.button === 3 || e.button === 4)) {
+      e.preventDefault();
+    }
+  };
+
+  private handleAuxClick = (e: MouseEvent): void => {
+    if (this.pointerLocked) {
+      e.preventDefault();
+    }
+  };
+
+  private handleKeyPress = (e: KeyboardEvent): void => {
+    if (this.pointerLocked || !this.isTypingInEditableElement(e.target)) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
   private handleKeyDown = (e: KeyboardEvent): void => {
     if (this.rebindListener) {
       e.preventDefault();
@@ -211,20 +335,29 @@ export class InputManager {
 
     if (e.code === 'F3') {
       e.preventDefault();
+      e.stopPropagation();
       this.callbacks.onToggleDebug();
       return;
     }
     if (e.code === 'F4') {
       e.preventDefault();
+      e.stopPropagation();
       this.callbacks.onToggleTunables();
       return;
     }
 
-    if (!this.pointerLocked) return;
-
-    // Prevent browser shortcuts (Space scroll, Ctrl+W/R/etc. where possible) while locked
-    if (e.code === 'Space' || e.code === 'Tab' || e.code === 'AltLeft') {
-      e.preventDefault();
+    // Block all browser shortcuts (Find, Save, Quick Commands, Tab, Space, Ctrl+*, Alt+*, single-key shortcuts)
+    // whenever pointer-locked or whenever focus is not inside a text/number input.
+    if (this.pointerLocked) {
+      if (e.code !== 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    } else {
+      if (!this.isTypingInEditableElement(e.target) && e.code !== 'Escape' && e.code !== 'F12' && e.code !== 'F5') {
+        e.preventDefault();
+      }
+      return;
     }
 
     const wasDown = this.keysDown.has(e.code);
@@ -251,6 +384,10 @@ export class InputManager {
   };
 
   private handleKeyUp = (e: KeyboardEvent): void => {
+    if (this.pointerLocked && e.code !== 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+    }
     this.keysDown.delete(e.code);
   };
 
@@ -259,21 +396,38 @@ export class InputManager {
     this.jumpQueued = false;
   };
 
+  private handleFullscreenChange = (): void => {
+    if (document.fullscreenElement) {
+      void this.tryLockKeyboard();
+    } else {
+      this.unlockKeyboard();
+    }
+  };
+
   private handlePointerLockChange = (): void => {
     const locked = document.pointerLockElement === this.canvas;
     this.pointerLocked = locked;
     if (!locked) {
       this.keysDown.clear();
       this.jumpQueued = false;
+    } else if (document.fullscreenElement) {
+      void this.tryLockKeyboard();
     }
     this.callbacks.onPointerLockChange(locked);
   };
 
   dispose(): void {
-    window.removeEventListener('keydown', this.handleKeyDown);
-    window.removeEventListener('keyup', this.handleKeyUp);
+    this.unlockKeyboard();
+    window.removeEventListener('keydown', this.handleKeyDown, { capture: true });
+    window.removeEventListener('keyup', this.handleKeyUp, { capture: true });
+    window.removeEventListener('keypress', this.handleKeyPress, { capture: true });
+    window.removeEventListener('contextmenu', this.handleContextMenu, { capture: true });
+    window.removeEventListener('wheel', this.handleWheel, { capture: true });
+    window.removeEventListener('mousedown', this.handleMouseDown, { capture: true });
+    window.removeEventListener('auxclick', this.handleAuxClick, { capture: true });
     window.removeEventListener('blur', this.handleBlur);
     document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
+    document.removeEventListener('fullscreenchange', this.handleFullscreenChange);
     document.removeEventListener('mousemove', this.handleMouseMove);
   }
 }
