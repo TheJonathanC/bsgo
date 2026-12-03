@@ -31,10 +31,12 @@ export interface CrosshairSettings {
 }
 
 export interface ClientSettings {
+  playerName: string;
   sensGame: SensGame;
   sensitivity: number;
   scopedMultiplier: number;
-  fov: number; // Horizontal FOV in degrees (70..110, default 103)
+  fov: number; // Horizontal FOV in degrees (75..125, default 112)
+  fovMigratedV5?: boolean;
   renderScale: number; // 0.5..1.0
   shadows: ShadowQuality;
   crouchMode: HoldOrToggle;
@@ -84,12 +86,20 @@ export const BIND_LABELS: Record<BindAction, string> = {
   resetPos: 'Reset to Spawn',
 };
 
+export function sanitizePlayerName(raw: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9 _-]/g, '').trim().slice(0, 16);
+  return cleaned.length >= 2 ? cleaned : 'Bean';
+}
+
 export function createDefaultSettings(): ClientSettings {
+  const suffix = Math.floor(10 + Math.random() * 89);
   return {
+    playerName: `Bean_${suffix}`,
     sensGame: 'valorant',
     sensitivity: 0.35,
     scopedMultiplier: 1.0,
-    fov: 103,
+    fov: 112,
+    fovMigratedV5: true,
     renderScale: 1.0,
     shadows: 'high',
     crouchMode: 'hold',
@@ -114,12 +124,19 @@ export function loadSettings(): ClientSettings {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<ClientSettings>;
-    return {
+    const merged: ClientSettings = {
       ...defaults,
       ...parsed,
+      playerName: parsed.playerName ? sanitizePlayerName(parsed.playerName) : defaults.playerName,
       crosshair: { ...defaults.crosshair, ...(parsed.crosshair ?? {}) },
       keybinds: { ...defaults.keybinds, ...(parsed.keybinds ?? {}) },
     };
+    // One-time bump for returning players still on the old 103° default so they feel the wider v0.5 FOV
+    if (!parsed.fovMigratedV5 && merged.fov === 103) {
+      merged.fov = 112;
+      merged.fovMigratedV5 = true;
+    }
+    return merged;
   } catch {
     return defaults;
   }

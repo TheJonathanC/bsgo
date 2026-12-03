@@ -736,3 +736,279 @@ input[type='range'] {
   background: rgba(255, 255, 255, 0.1);
   color: #fff;
 }
+
+/* =========================================================================
+ * Multiplayer Lobby, HP Bar, Ping Badge, Kill Feed & Respawn Banner (v0.5.0)
+ * ========================================================================= */
+.pause-card {
+  width: 500px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+}
+
+.mp-panel {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(147, 197, 253, 0.22);
+}
+
+.mp-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.mp-title {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #93c5fd;
+}
+
+.mp-status {
+  font-size: 11px;
+  color: #9fb2c9;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mp-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.mp-input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(8, 12, 20, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f3f7ff;
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  outline: none;
+}
+
+.mp-input:focus {
+  border-color: #60a5fa;
+}
+
+.mp-code-input {
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  max-width: 138px;
+}
+
+.mp-room-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(96, 165, 250, 0.38);
+  margin-bottom: 8px;
+}
+
+.mp-room-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.18em;
+  color: #e0f2fe;
+}
+
+.mp-btn-sm {
+  padding: 6px 10px;
+  font-size: 11px;
+  border-radius: 7px;
+}
+
+.mp-roster {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 110px;
+  overflow-y: auto;
+  margin-top: 6px;
+}
+
+.mp-roster-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.mp-team-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 6px;
+}
+
+.mp-team-dot.red {
+  background: #f87171;
+}
+
+.mp-team-dot.blue {
+  background: #60a5fa;
+}
+
+.hud-net-badge {
+  position: fixed;
+  top: 38px;
+  left: 16px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: rgba(11, 16, 26, 0.72);
+  border: 1px solid rgba(147, 197, 253, 0.28);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #bfdbfe;
+  pointer-events: none;
+  z-index: 12;
+}
+
+.hud-net-badge.hidden {
+  display: none;
+}
+
+/* Bottom-left Health Card */
+.hud-health {
+  position: fixed;
+  left: 20px;
+  bottom: 20px;
+  width: 176px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(11, 16, 26, 0.76);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+  z-index: 12;
+}
+
+.hud-health-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.hud-health-lbl {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #9fb2c9;
+  text-transform: uppercase;
+}
+
+.hud-health-val {
+  font-size: 24px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #f3f7ff;
+  line-height: 1;
+}
+
+.hud-health-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.hud-health-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  background: #34d399;
+  transition: width 0.12s ease, background 0.15s ease;
+}
+
+/* Top-right Kill Feed */
+.hud-killfeed {
+  position: fixed;
+  top: 46px;
+  right: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+  z-index: 13;
+}
+
+.kf-row {
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: rgba(11, 16, 26, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kf-red {
+  color: #fca5a5;
+}
+
+.kf-blue {
+  color: #93c5fd;
+}
+
+.kf-weapon {
+  font-size: 10px;
+  color: #9fb2c9;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.kf-hs {
+  color: #fbbf24;
+  font-size: 11px;
+}
+
+/* Respawn banner */
+.hud-respawn {
+  position: fixed;
+  top: 34%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: 14px 26px;
+  border-radius: 12px;
+  background: rgba(15, 10, 14, 0.84);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  pointer-events: none;
+  z-index: 16;
+}
+
+.hud-respawn.hidden {
+  display: none;
+}
+

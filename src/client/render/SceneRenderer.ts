@@ -6,10 +6,14 @@ import {
   Collider,
   MapMarker,
   SurfaceType,
+  WeaponId,
   World,
   degToRad,
   radToDeg,
+  raycastWorld,
 } from '../../sim';
+import { TeamId } from '../../net/protocol';
+import { InterpolatedRemotePlayer } from '../net/NetClient';
 import { ClientSettings } from '../settings';
 
 export interface RenderStats {
@@ -28,6 +32,24 @@ interface DummyVisual {
   hpCtx: CanvasRenderingContext2D;
   hpTex: THREE.CanvasTexture;
   lastHp: number;
+}
+
+interface RemotePlayerVisual {
+  id: number;
+  group: THREE.Group;
+  upperRig: THREE.Group;
+  bodyMesh: THREE.Mesh;
+  bodyMat: THREE.MeshStandardMaterial;
+  headMat: THREE.MeshStandardMaterial;
+  weaponAnchor: THREE.Group;
+  weaponModels: Record<WeaponId, THREE.Object3D>;
+  baseColor: THREE.Color;
+  team: TeamId;
+  tagSprite: THREE.Sprite;
+  tagCanvas: HTMLCanvasElement;
+  tagCtx: CanvasRenderingContext2D;
+  tagTex: THREE.CanvasTexture;
+  lastTagKey: string;
 }
 
 function createSurfaceTexture(surface: SurfaceType): THREE.CanvasTexture {
@@ -407,6 +429,162 @@ function createDummyVisual(dummy: BeanDummy): DummyVisual {
   };
 }
 
+function drawPlayerNametag(
+  ctx: CanvasRenderingContext2D,
+  name: string,
+  team: TeamId,
+  hp: number,
+  showHp: boolean,
+): void {
+  const w = ctx.canvas.width;
+  const h = ctx.canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  ctx.fillStyle = 'rgba(11, 16, 26, 0.82)';
+  ctx.beginPath();
+  ctx.roundRect(14, 8, w - 28, showHp ? h - 16 : 46, 10);
+  ctx.fill();
+
+  ctx.strokeStyle = team === 'blue' ? 'rgba(96, 165, 250, 0.7)' : 'rgba(248, 113, 113, 0.7)';
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+
+  ctx.fillStyle = team === 'blue' ? '#bfdbfe' : '#fecaca';
+  ctx.font = '700 22px Inter, system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(name, w / 2, 31, w - 44);
+
+  if (showHp) {
+    const barX = 30;
+    const barY = 50;
+    const barW = w - 60;
+    const barH = 11;
+    ctx.fillStyle = 'rgba(255,255,255,0.16)';
+    ctx.beginPath();
+    ctx.roundRect(barX, barY, barW, barH, 5);
+    ctx.fill();
+
+    const ratio = Math.max(0, Math.min(1, hp / 100));
+    ctx.fillStyle = ratio > 0.5 ? '#34d399' : ratio > 0.25 ? '#fbbf24' : '#f87171';
+    if (ratio > 0) {
+      ctx.beginPath();
+      ctx.roundRect(barX, barY, barW * ratio, barH, 5);
+      ctx.fill();
+    }
+  }
+}
+
+function createRemotePlayerVisual(p: InterpolatedRemotePlayer): RemotePlayerVisual {
+  const group = new THREE.Group();
+  const baseColor = new THREE.Color(p.team === 'blue' ? 0x3b82f6 : 0xef4444);
+
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: baseColor.clone(),
+    roughness: 0.42,
+    metalness: 0.1,
+  });
+  const headMat = new THREE.MeshStandardMaterial({
+    color: baseColor.clone().offsetHSL(0, 0, 0.1),
+    roughness: 0.34,
+    metalness: 0.12,
+  });
+
+  // Lower/torso bean capsule
+  const bodyMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.31, 0.82, 10, 20), bodyMat);
+  bodyMesh.position.y = 0.72;
+  bodyMesh.castShadow = true;
+  bodyMesh.receiveShadow = true;
+  group.add(bodyMesh);
+
+  // Upper leanable rig (head + visor + held 3rd-person weapon)
+  const upperRig = new THREE.Group();
+  const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.185, 16, 14), headMat);
+  headMesh.position.y = 1.59;
+  headMesh.castShadow = true;
+  headMesh.receiveShadow = true;
+  upperRig.add(headMesh);
+
+  // Visor facing -Z (forward in player's yaw space)
+  const visorMat = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    roughness: 0.16,
+    metalness: 0.78,
+  });
+  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.085, 0.11), visorMat);
+  visor.position.set(0, 1.59, -0.14);
+  upperRig.add(visor);
+
+  // Third-person weapon silhouettes (angled with pitch)
+  const weaponAnchor = new THREE.Group();
+  weaponAnchor.position.set(0.26, 1.24, -0.16);
+  const gunMetal = new THREE.MeshStandardMaterial({ color: 0x1e242d, roughness: 0.35, metalness: 0.82 });
+  const gunWood = new THREE.MeshStandardMaterial({ color: 0x6b3e24, roughness: 0.65, metalness: 0.05 });
+  const bladeMetal = new THREE.MeshStandardMaterial({ color: 0xaab7c8, roughness: 0.22, metalness: 0.88 });
+
+  const rifleModel = new THREE.Group();
+  const rBody = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.075, 0.68), gunMetal);
+  rBody.position.set(0, 0, -0.22);
+  const rHandguard = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.055, 0.2), gunWood);
+  rHandguard.position.set(0, -0.005, -0.35);
+  const rMag = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.18, 0.06), gunMetal);
+  rMag.position.set(0, -0.11, -0.24);
+  rMag.rotation.x = 0.22;
+  rifleModel.add(rBody, rHandguard, rMag);
+
+  const pistolModel = new THREE.Group();
+  const pSlide = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.05, 0.24), gunMetal);
+  pSlide.position.set(0, 0.01, -0.12);
+  const pGrip = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.11, 0.05), gunMetal);
+  pGrip.position.set(0, -0.05, -0.04);
+  pGrip.rotation.x = 0.22;
+  pistolModel.add(pSlide, pGrip);
+
+  const knifeModel = new THREE.Group();
+  const kBlade = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.04, 0.28), bladeMetal);
+  kBlade.position.set(0, 0, -0.16);
+  const kHandle = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.036, 0.12), gunMetal);
+  kHandle.position.set(0, 0, 0.02);
+  knifeModel.add(kBlade, kHandle);
+
+  weaponAnchor.add(rifleModel, pistolModel, knifeModel);
+  upperRig.add(weaponAnchor);
+  group.add(upperRig);
+
+  // Floating nametag sprite at y = 2.12 m
+  const tagCanvas = document.createElement('canvas');
+  tagCanvas.width = 280;
+  tagCanvas.height = 76;
+  const tagCtx = tagCanvas.getContext('2d')!;
+  drawPlayerNametag(tagCtx, p.name, p.team, p.hp, true);
+  const tagTex = new THREE.CanvasTexture(tagCanvas);
+  tagTex.colorSpace = THREE.SRGBColorSpace;
+  const tagSprite = new THREE.Sprite(
+    new THREE.SpriteMaterial({ map: tagTex, transparent: true, depthWrite: false }),
+  );
+  tagSprite.position.set(0, 2.12, 0);
+  tagSprite.scale.set(1.28, 0.35, 1);
+  group.add(tagSprite);
+
+  return {
+    id: p.id,
+    group,
+    upperRig,
+    bodyMesh,
+    bodyMat,
+    headMat,
+    weaponAnchor,
+    weaponModels: { rifle: rifleModel, pistol: pistolModel, knife: knifeModel },
+    baseColor,
+    team: p.team,
+    tagSprite,
+    tagCanvas,
+    tagCtx,
+    tagTex,
+    lastTagKey: '',
+  };
+}
+
 export class SceneRenderer {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene: THREE.Scene;
@@ -416,7 +594,9 @@ export class SceneRenderer {
   private readonly textures = new Map<SurfaceType, THREE.CanvasTexture>();
   private readonly worldGroup = new THREE.Group();
   private readonly dummyVisuals = new Map<number, DummyVisual>();
-  private horizontalFovDeg = 103;
+  private readonly remoteVisuals = new Map<number, RemotePlayerVisual>();
+  private dummiesVisible = true;
+  private horizontalFovDeg = 112;
   private speedFovBonusDeg = 0;
   private zoomFactor = 1.0;
   private renderScale = 1.0;
@@ -675,7 +855,17 @@ export class SceneRenderer {
     }
   }
 
+  setDummiesVisible(visible: boolean): void {
+    this.dummiesVisible = visible;
+    if (!visible) {
+      for (const vis of this.dummyVisuals.values()) {
+        vis.group.visible = false;
+      }
+    }
+  }
+
   syncDummies(dummies: readonly BeanDummy[]): void {
+    if (!this.dummiesVisible) return;
     const flashColor = new THREE.Color(0xffffff);
     for (let i = 0; i < dummies.length; i++) {
       const d = dummies[i]!;
@@ -701,6 +891,117 @@ export class SceneRenderer {
         vis.lastHp = d.hp;
         drawDummyHpBadge(vis.hpCtx, d.label, d.hp, d.maxHp);
         vis.hpTex.needsUpdate = true;
+      }
+    }
+  }
+
+  syncRemotePlayers(
+    players: readonly InterpolatedRemotePlayer[],
+    localTeam: TeamId,
+    camPose: CameraPose,
+    world: World,
+  ): void {
+    const activeIds = new Set<number>();
+    const flashColor = new THREE.Color(0xffffff);
+
+    for (let i = 0; i < players.length; i++) {
+      const p = players[i]!;
+      activeIds.add(p.id);
+
+      let vis = this.remoteVisuals.get(p.id);
+      if (!vis) {
+        vis = createRemotePlayerVisual(p);
+        this.remoteVisuals.set(p.id, vis);
+        this.scene.add(vis.group);
+      }
+
+      vis.group.visible = p.alive;
+      if (!p.alive) continue;
+
+      // Update team color if player swapped teams
+      if (vis.team !== p.team) {
+        vis.team = p.team;
+        vis.baseColor.setHex(p.team === 'blue' ? 0x3b82f6 : 0xef4444);
+      }
+
+      vis.group.position.set(p.x, p.y, p.z);
+      vis.group.rotation.set(0, p.yaw, 0);
+
+      // Crouch compression & lean shift/roll on upper rig
+      const crouchScale = 1 - p.crouch * 0.28;
+      vis.bodyMesh.scale.set(1, crouchScale, 1);
+      vis.bodyMesh.position.y = 0.72 * crouchScale;
+      vis.upperRig.position.set(p.lean * 0.28, -p.crouch * 0.44, 0);
+      vis.upperRig.rotation.z = -p.lean * 0.16;
+      vis.weaponAnchor.rotation.x = p.pitch;
+
+      vis.weaponModels.rifle.visible = p.weapon === 'rifle';
+      vis.weaponModels.pistol.visible = p.weapon === 'pistol';
+      vis.weaponModels.knife.visible = p.weapon === 'knife';
+
+      if (p.hitFlashSec > 0) {
+        const f = Math.min(1, p.hitFlashSec / 0.14);
+        vis.bodyMat.color.copy(vis.baseColor).lerp(flashColor, f * 0.8);
+        vis.headMat.color.copy(vis.baseColor).lerp(flashColor, f * 0.92);
+      } else {
+        vis.bodyMat.color.copy(vis.baseColor);
+        vis.headMat.color.copy(vis.baseColor).offsetHSL(0, 0, 0.1);
+      }
+
+      // Nametag visibility rules:
+      // - Teammates: always visible with HP bar (faded behind walls)
+      // - Enemies: visible only within 40 m AND clear line-of-sight (no wallhack tags!)
+      const isTeammate = p.team === localTeam;
+      const dx = p.x - camPose.x;
+      const dy = p.y + 1.55 - camPose.y;
+      const dz = p.z - camPose.z;
+      const dist = Math.hypot(dx, dy, dz);
+      let hasLos = true;
+      if (dist > 0.3) {
+        const hit = raycastWorld(
+          camPose.x,
+          camPose.y,
+          camPose.z,
+          dx / dist,
+          dy / dist,
+          dz / dist,
+          dist,
+          world,
+        );
+        hasLos = !hit.hit || hit.distance >= dist - 0.35;
+      }
+
+      if (isTeammate) {
+        vis.tagSprite.visible = true;
+        vis.tagSprite.material.opacity = hasLos ? 0.95 : 0.45;
+        vis.tagSprite.material.depthTest = hasLos;
+      } else {
+        vis.tagSprite.visible = hasLos && dist <= 40;
+        vis.tagSprite.material.opacity = 0.92;
+        vis.tagSprite.material.depthTest = true;
+      }
+
+      // Scale nametag gently with distance so it stays legible
+      const tagScale = Math.max(0.9, Math.min(2.4, 0.75 + dist * 0.045));
+      vis.tagSprite.scale.set(1.28 * tagScale, 0.35 * tagScale, 1);
+      vis.tagSprite.position.y = 2.12 - p.crouch * 0.44;
+
+      const tagKey = `${p.name}|${p.team}|${isTeammate ? p.hp : -1}`;
+      if (vis.lastTagKey !== tagKey) {
+        vis.lastTagKey = tagKey;
+        drawPlayerNametag(vis.tagCtx, p.name, p.team, p.hp, isTeammate);
+        vis.tagTex.needsUpdate = true;
+      }
+    }
+
+    // Remove visuals for disconnected players
+    for (const [id, vis] of this.remoteVisuals) {
+      if (!activeIds.has(id)) {
+        this.scene.remove(vis.group);
+        vis.tagTex.dispose();
+        vis.bodyMat.dispose();
+        vis.headMat.dispose();
+        this.remoteVisuals.delete(id);
       }
     }
   }

@@ -1,6 +1,8 @@
 import { HitZone, MovementTunables, PlayerState, WEAPONS, WeaponState, len2 } from '../../sim';
+import { KillFeedEvent } from '../../net/protocol';
 import { APP_BUILD_LABEL, APP_VERSION } from '../../version';
-import { ClientSettings, formatKeyCode } from '../settings';
+import { NetStatusSnapshot } from '../net/NetClient';
+import { ClientSettings, formatKeyCode, sanitizePlayerName } from '../settings';
 
 export type MapId = 'tactical' | 'gym';
 export type SpawnSide = 'red' | 'blue';
@@ -13,6 +15,11 @@ export interface HudCallbacks {
   onResetSpawn: () => void;
   onSelectMap: (mapId: MapId) => void;
   onSelectSpawnSide: (side: SpawnSide) => void;
+  onChangePlayerName: (name: string) => void;
+  onHostRoom: () => void;
+  onJoinRoom: (code: string) => void;
+  onLeaveRoom: () => void;
+  onSwapTeam: () => void;
 }
 
 export class Hud {
@@ -25,6 +32,13 @@ export class Hud {
 
   private readonly hitmarkerEl: HTMLDivElement;
   private readonly damageLayerEl: HTMLDivElement;
+  private readonly netBadgeEl: HTMLDivElement;
+  private readonly killFeedEl: HTMLDivElement;
+  private readonly respawnBannerEl: HTMLDivElement;
+
+  private readonly healthValEl: HTMLDivElement;
+  private readonly healthFillEl: HTMLDivElement;
+  private readonly healthTeamLblEl: HTMLDivElement;
 
   private readonly speedValEl: HTMLDivElement;
   private readonly stanceValEl: HTMLDivElement;
@@ -45,6 +59,18 @@ export class Hud {
   private readonly controlsSummaryEl: HTMLDivElement;
   private readonly mapSelectEl: HTMLSelectElement;
   private readonly sideSelectEl: HTMLSelectElement;
+
+  // Multiplayer Lobby controls
+  private readonly mpStatusEl: HTMLDivElement;
+  private readonly mpNameInput: HTMLInputElement;
+  private readonly mpCodeInput: HTMLInputElement;
+  private readonly mpHostBtn: HTMLButtonElement;
+  private readonly mpJoinBtn: HTMLButtonElement;
+  private readonly mpRoomBarEl: HTMLDivElement;
+  private readonly mpRoomCodeEl: HTMLSpanElement;
+  private readonly mpCopyBtn: HTMLButtonElement;
+  private readonly mpRosterEl: HTMLDivElement;
+  private readonly mpJoinRowEl: HTMLDivElement;
 
   private settings: ClientSettings;
 
@@ -87,12 +113,15 @@ export class Hud {
     this.damageLayerEl = document.createElement('div');
     this.damageLayerEl.className = 'damage-layer';
 
-    // Top-left version watermark
+    // Top-left version watermark + live net/ping badge
     const versionEl = document.createElement('div');
     versionEl.className = 'hud-version';
     versionEl.textContent = `BSGO ${APP_VERSION}`;
 
-    // Top-right hotkey hints
+    this.netBadgeEl = document.createElement('div');
+    this.netBadgeEl.className = 'hud-net-badge hidden';
+
+    // Top-right hotkey hints + kill feed
     const corners = document.createElement('div');
     corners.className = 'hud-corners';
     corners.innerHTML = `
@@ -102,9 +131,36 @@ export class Hud {
       <span><span class="hud-key">ESC</span>Menu</span>
     `;
 
+    this.killFeedEl = document.createElement('div');
+    this.killFeedEl.className = 'hud-killfeed';
+
+    this.respawnBannerEl = document.createElement('div');
+    this.respawnBannerEl.className = 'hud-respawn hidden';
+    this.respawnBannerEl.textContent = 'ELIMINATED · RESPAWNING...';
+
     // Counter-strafe stop-time toast
     this.counterStrafeToastEl = document.createElement('div');
     this.counterStrafeToastEl.className = 'counter-strafe-toast';
+
+    // Bottom-left Health Card
+    const healthCard = document.createElement('div');
+    healthCard.className = 'hud-health';
+    const hTop = document.createElement('div');
+    hTop.className = 'hud-health-top';
+    this.healthTeamLblEl = document.createElement('div');
+    this.healthTeamLblEl.className = 'hud-health-lbl';
+    this.healthTeamLblEl.textContent = 'HEALTH';
+    this.healthValEl = document.createElement('div');
+    this.healthValEl.className = 'hud-health-val';
+    this.healthValEl.textContent = '100';
+    hTop.append(this.healthTeamLblEl, this.healthValEl);
+
+    const hTrack = document.createElement('div');
+    hTrack.className = 'hud-health-track';
+    this.healthFillEl = document.createElement('div');
+    this.healthFillEl.className = 'hud-health-fill';
+    hTrack.appendChild(this.healthFillEl);
+    healthCard.append(hTop, hTrack);
 
     // Bottom-center movement telemetry strip
     const bottom = document.createElement('div');
@@ -197,7 +253,7 @@ export class Hud {
 
     weaponCard.append(wTop, ammoRow, this.reloadTrackEl);
 
-    // Pause / Click-to-play overlay
+    // Pause / Lobby overlay
     this.pauseOverlayEl = document.createElement('div');
     this.pauseOverlayEl.className = 'pause-overlay';
 
@@ -207,10 +263,123 @@ export class Hud {
       <div class="pause-badge">${APP_VERSION} · ${APP_BUILD_LABEL}</div>
       <h1 class="pause-title">BSGO — Bean FPS</h1>
       <p class="pause-sub">
-        3-lane tactical arena (Blue &amp; Red spawns, A Industrial, Mid Bridge, B City/Heaven),
-        AK-Vandal, Glock-17, Tactical Knife (3), and Quick Melee gun bonk (V).
+        Fast 64 Hz movement, wider 112° FOV, 3-lane Tactical Arena, AK-Vandal, Glock-17,
+        Knife (3), Quick Melee Bonk (V), and direct WebRTC multiplayer rooms.
       </p>
     `;
+
+    // =========================================================================
+    // Multiplayer Room Panel
+    // =========================================================================
+    const mpPanel = document.createElement('div');
+    mpPanel.className = 'mp-panel';
+
+    const mpHeader = document.createElement('div');
+    mpHeader.className = 'mp-header';
+    const mpTitle = document.createElement('span');
+    mpTitle.className = 'mp-title';
+    mpTitle.textContent = 'Multiplayer · WebRTC P2P';
+    this.mpStatusEl = document.createElement('div');
+    this.mpStatusEl.className = 'mp-status';
+    this.mpStatusEl.textContent = 'Solo Sandbox';
+    mpHeader.append(mpTitle, this.mpStatusEl);
+
+    const nameRow = document.createElement('div');
+    nameRow.className = 'mp-row';
+    this.mpNameInput = document.createElement('input');
+    this.mpNameInput.type = 'text';
+    this.mpNameInput.maxLength = 16;
+    this.mpNameInput.placeholder = 'Your player name';
+    this.mpNameInput.className = 'mp-input';
+    this.mpNameInput.value = settings.playerName;
+    this.mpNameInput.addEventListener('change', () => {
+      const clean = sanitizePlayerName(this.mpNameInput.value);
+      this.mpNameInput.value = clean;
+      callbacks.onChangePlayerName(clean);
+    });
+
+    this.mpHostBtn = document.createElement('button');
+    this.mpHostBtn.className = 'btn mp-btn-sm';
+    this.mpHostBtn.textContent = 'Host Room';
+    this.mpHostBtn.addEventListener('click', () => {
+      const clean = sanitizePlayerName(this.mpNameInput.value);
+      this.mpNameInput.value = clean;
+      callbacks.onChangePlayerName(clean);
+      callbacks.onHostRoom();
+    });
+    nameRow.append(this.mpNameInput, this.mpHostBtn);
+
+    // Join row (hidden once connected)
+    this.mpJoinRowEl = document.createElement('div');
+    this.mpJoinRowEl.className = 'mp-row';
+    this.mpJoinRowEl.style.marginBottom = '0';
+
+    const urlRoomCode = new URLSearchParams(window.location.search).get('room') ?? '';
+    this.mpCodeInput = document.createElement('input');
+    this.mpCodeInput.type = 'text';
+    this.mpCodeInput.maxLength = 6;
+    this.mpCodeInput.placeholder = 'ROOM CODE';
+    this.mpCodeInput.className = 'mp-input mp-code-input';
+    this.mpCodeInput.value = urlRoomCode.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+    this.mpCodeInput.addEventListener('input', () => {
+      this.mpCodeInput.value = this.mpCodeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+    });
+
+    this.mpJoinBtn = document.createElement('button');
+    this.mpJoinBtn.className = 'btn mp-btn-sm';
+    this.mpJoinBtn.textContent = 'Join Room';
+    this.mpJoinBtn.addEventListener('click', () => {
+      const clean = sanitizePlayerName(this.mpNameInput.value);
+      this.mpNameInput.value = clean;
+      callbacks.onChangePlayerName(clean);
+      callbacks.onJoinRoom(this.mpCodeInput.value);
+    });
+    this.mpJoinRowEl.append(this.mpCodeInput, this.mpJoinBtn);
+
+    // Active room bar (shown when hosting or joined)
+    this.mpRoomBarEl = document.createElement('div');
+    this.mpRoomBarEl.className = 'mp-room-bar';
+    this.mpRoomBarEl.style.display = 'none';
+
+    this.mpRoomCodeEl = document.createElement('span');
+    this.mpRoomCodeEl.className = 'mp-room-code';
+    this.mpRoomCodeEl.textContent = '------';
+
+    const roomBtns = document.createElement('div');
+    roomBtns.style.display = 'flex';
+    roomBtns.style.gap = '6px';
+
+    this.mpCopyBtn = document.createElement('button');
+    this.mpCopyBtn.className = 'btn mp-btn-sm';
+    this.mpCopyBtn.textContent = 'Copy Invite';
+    this.mpCopyBtn.addEventListener('click', () => {
+      const code = this.mpRoomCodeEl.textContent ?? '';
+      const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${code}`;
+      void navigator.clipboard?.writeText(inviteUrl).then(() => {
+        this.mpCopyBtn.textContent = 'Copied!';
+        window.setTimeout(() => {
+          this.mpCopyBtn.textContent = 'Copy Invite';
+        }, 1400);
+      });
+    });
+
+    const swapTeamBtn = document.createElement('button');
+    swapTeamBtn.className = 'btn mp-btn-sm';
+    swapTeamBtn.textContent = 'Swap Team';
+    swapTeamBtn.addEventListener('click', callbacks.onSwapTeam);
+
+    const leaveBtn = document.createElement('button');
+    leaveBtn.className = 'btn mp-btn-sm';
+    leaveBtn.textContent = 'Leave';
+    leaveBtn.addEventListener('click', callbacks.onLeaveRoom);
+
+    roomBtns.append(this.mpCopyBtn, swapTeamBtn, leaveBtn);
+    this.mpRoomBarEl.append(this.mpRoomCodeEl, roomBtns);
+
+    this.mpRosterEl = document.createElement('div');
+    this.mpRosterEl.className = 'mp-roster';
+
+    mpPanel.append(mpHeader, nameRow, this.mpJoinRowEl, this.mpRoomBarEl, this.mpRosterEl);
 
     // Map & Spawn Side selectors
     const mapRow = document.createElement('div');
@@ -284,7 +453,7 @@ export class Hud {
     this.controlsSummaryEl = document.createElement('div');
     this.controlsSummaryEl.className = 'controls-summary';
 
-    card.append(mapRow, actions, this.controlsSummaryEl);
+    card.append(mpPanel, mapRow, actions, this.controlsSummaryEl);
     this.pauseOverlayEl.appendChild(card);
 
     root.append(
@@ -292,8 +461,12 @@ export class Hud {
       this.hitmarkerEl,
       this.damageLayerEl,
       versionEl,
+      this.netBadgeEl,
       corners,
+      this.killFeedEl,
+      this.respawnBannerEl,
       this.counterStrafeToastEl,
+      healthCard,
       bottom,
       weaponCard,
       this.pauseOverlayEl,
@@ -308,8 +481,104 @@ export class Hud {
     return el;
   }
 
+  setMapSelection(mapId: MapId): void {
+    this.mapSelectEl.value = mapId;
+  }
+
+  setSpawnSideSelection(side: SpawnSide): void {
+    this.sideSelectEl.value = side;
+  }
+
+  updateNetStatus(status: NetStatusSnapshot): void {
+    this.mpStatusEl.textContent = status.statusText;
+    this.mpHostBtn.disabled = status.connecting;
+    this.mpJoinBtn.disabled = status.connecting;
+
+    const inRoom = status.mode !== 'solo' && status.roomCode !== null;
+    this.mpRoomBarEl.style.display = inRoom ? 'flex' : 'none';
+    this.mpJoinRowEl.style.display = inRoom ? 'none' : 'flex';
+    this.mpHostBtn.style.display = inRoom ? 'none' : 'inline-block';
+    this.mapSelectEl.disabled = status.mode === 'client';
+
+    if (inRoom && status.roomCode) {
+      this.mpRoomCodeEl.textContent = status.roomCode;
+      this.netBadgeEl.classList.remove('hidden');
+      const roleTag = status.mode === 'host' ? 'HOST' : 'PEER';
+      const pingTag = status.mode === 'host' ? '0 ms' : `${status.pingMs} ms`;
+      this.netBadgeEl.textContent = `${roleTag} · ${status.roomCode} · ${status.roster.length}P · ${pingTag}`;
+    } else {
+      this.netBadgeEl.classList.add('hidden');
+    }
+
+    // Roster rows
+    this.mpRosterEl.innerHTML = '';
+    for (const r of status.roster) {
+      const item = document.createElement('div');
+      item.className = 'mp-roster-item';
+      const left = document.createElement('span');
+      const dot = document.createElement('span');
+      dot.className = `mp-team-dot ${r.team}`;
+      left.appendChild(dot);
+      left.append(document.createTextNode(`${r.name}${r.isHost ? ' (HOST)' : ''}`));
+
+      const right = document.createElement('span');
+      right.style.color = '#9fb2c9';
+      right.textContent = `${r.kills}K / ${r.deaths}D`;
+      item.append(left, right);
+      this.mpRosterEl.appendChild(item);
+    }
+  }
+
+  pushKillFeed(event: KillFeedEvent): void {
+    const row = document.createElement('div');
+    row.className = 'kf-row';
+
+    const atk = document.createElement('span');
+    atk.className = event.attackerTeam === 'blue' ? 'kf-blue' : 'kf-red';
+    atk.textContent = event.attackerName;
+
+    const wep = document.createElement('span');
+    wep.className = 'kf-weapon';
+    wep.textContent = event.meleeKind ? event.meleeKind.toUpperCase() : WEAPONS[event.weapon].name;
+
+    const vic = document.createElement('span');
+    vic.className = event.victimTeam === 'blue' ? 'kf-blue' : 'kf-red';
+    vic.textContent = event.victimName;
+
+    row.append(atk, wep);
+    if (event.headshot) {
+      const hs = document.createElement('span');
+      hs.className = 'kf-hs';
+      hs.textContent = '★';
+      row.appendChild(hs);
+    }
+    row.appendChild(vic);
+
+    this.killFeedEl.prepend(row);
+    while (this.killFeedEl.children.length > 5) {
+      this.killFeedEl.lastElementChild?.remove();
+    }
+    window.setTimeout(() => row.remove(), 6000);
+  }
+
+  updateHealthAndNet(hp: number, alive: boolean, team: 'red' | 'blue', inRoom: boolean, pingMs: number, roomCode: string | null, mode: 'solo' | 'host' | 'client', playerCount: number): void {
+    const clamped = Math.max(0, Math.min(100, Math.round(hp)));
+    this.healthValEl.textContent = String(clamped);
+    this.healthFillEl.style.width = `${clamped}%`;
+    this.healthFillEl.style.background = clamped > 55 ? '#34d399' : clamped > 25 ? '#fbbf24' : '#f87171';
+    this.healthTeamLblEl.textContent = inRoom ? `${team.toUpperCase()} TEAM · HP` : 'HEALTH';
+    this.respawnBannerEl.classList.toggle('hidden', alive);
+
+    if (inRoom && roomCode) {
+      const roleTag = mode === 'host' ? 'HOST' : 'PEER';
+      const pingTag = mode === 'host' ? '0 ms' : `${pingMs} ms`;
+      this.netBadgeEl.textContent = `${roleTag} · ${roomCode} · ${playerCount}P · ${pingTag}`;
+    }
+  }
+
   applySettings(settings: ClientSettings): void {
     this.settings = settings;
+    this.mpNameInput.value = settings.playerName;
     this.updateCrosshair(0.25, true, 0);
     const kb = settings.keybinds;
     this.controlsSummaryEl.innerHTML = `
@@ -414,7 +683,7 @@ export class Hud {
 
     const prevSpeed = len2(this.prevVelX, this.prevVelZ);
     const accel = (hSpeed - prevSpeed) * 60;
-    if (state.grounded && prevSpeed > 5.2 && accel < -25 && this.brakingStartMs === null) {
+    if (state.grounded && prevSpeed > 5.8 && accel < -25 && this.brakingStartMs === null) {
       this.brakingStartMs = nowMs;
     }
     if (this.brakingStartMs !== null) {

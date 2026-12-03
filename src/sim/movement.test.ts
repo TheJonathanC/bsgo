@@ -231,16 +231,17 @@ describe('sim/ deterministic 64 Hz movement & collision', () => {
 
     // Crouch-jump onto 1.15 m box at (24.5, 14), size 2.8 x 2.8 -> z in [12.6, 15.4]
     let cj = { ...createInitialPlayerState(world), x: 24.5, y: 0, z: 10.5, yaw: Math.PI };
-    // Run toward box, jump near edge, crouch in air to lift feet, stop once landed!
+    // Run toward box, jump near edge, crouch in air to lift feet, and brake once over the box!
     cj = runTicks(cj, 62, world, tunables, (tick, s) => {
       const nearBox = s.z > 11.2;
       const inAir = !s.grounded;
       const onBox = s.grounded && s.y > 1.0;
+      const pastCenter = s.z > 13.6;
       let buttons = 0;
       if (nearBox && s.grounded && s.y < 0.1) buttons |= InputButton.JUMP;
       if (inAir && tick > 8) buttons |= InputButton.CROUCH;
       return {
-        moveForward: onBox ? 0 : 1,
+        moveForward: onBox ? 0 : pastCenter ? -1 : 1,
         yawQ: quantizeYaw(Math.PI),
         buttons,
       };

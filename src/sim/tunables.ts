@@ -53,20 +53,20 @@ export interface TunableSpec {
 }
 
 export const TUNABLE_SPECS: readonly TunableSpec[] = [
-  { key: 'runSpeed', label: 'Run speed', group: 'Speed', unit: 'm/s', min: 3.0, max: 11.0, step: 0.05, defaultValue: 7.6 },
-  { key: 'walkSpeed', label: 'Walk speed', group: 'Speed', unit: 'm/s', min: 1.5, max: 6.5, step: 0.05, defaultValue: 4.3 },
-  { key: 'crouchSpeed', label: 'Crouch speed', group: 'Speed', unit: 'm/s', min: 1.0, max: 5.5, step: 0.05, defaultValue: 3.4 },
+  { key: 'runSpeed', label: 'Run speed', group: 'Speed', unit: 'm/s', min: 3.0, max: 13.0, step: 0.05, defaultValue: 8.6 },
+  { key: 'walkSpeed', label: 'Walk speed', group: 'Speed', unit: 'm/s', min: 1.5, max: 7.5, step: 0.05, defaultValue: 4.9 },
+  { key: 'crouchSpeed', label: 'Crouch speed', group: 'Speed', unit: 'm/s', min: 1.0, max: 6.0, step: 0.05, defaultValue: 3.85 },
 
-  { key: 'groundAccel', label: 'Ground accel', group: 'Ground', unit: '', min: 4.0, max: 28.0, step: 0.5, defaultValue: 16.0 },
+  { key: 'groundAccel', label: 'Ground accel', group: 'Ground', unit: '', min: 4.0, max: 28.0, step: 0.5, defaultValue: 16.5 },
   { key: 'friction', label: 'Friction', group: 'Ground', unit: '', min: 1.0, max: 16.0, step: 0.25, defaultValue: 7.5 },
-  { key: 'stopSpeed', label: 'Stop speed', group: 'Ground', unit: 'm/s', min: 0.2, max: 5.0, step: 0.1, defaultValue: 2.2 },
+  { key: 'stopSpeed', label: 'Stop speed', group: 'Ground', unit: 'm/s', min: 0.2, max: 5.0, step: 0.1, defaultValue: 2.5 },
 
-  { key: 'jumpVelocity', label: 'Jump velocity', group: 'Air & Jump', unit: 'm/s', min: 2.5, max: 9.0, step: 0.1, defaultValue: 5.8 },
-  { key: 'gravity', label: 'Gravity', group: 'Air & Jump', unit: 'm/s²', min: 8.0, max: 30.0, step: 0.5, defaultValue: 20.0 },
-  { key: 'airAccel', label: 'Air accel', group: 'Air & Jump', unit: '', min: 0.0, max: 16.0, step: 0.25, defaultValue: 8.0 },
-  { key: 'airMaxSpeed', label: 'Air max speed', group: 'Air & Jump', unit: 'm/s', min: 0.0, max: 5.0, step: 0.1, defaultValue: 3.0 },
+  { key: 'jumpVelocity', label: 'Jump velocity', group: 'Air & Jump', unit: 'm/s', min: 2.5, max: 11.0, step: 0.1, defaultValue: 6.8 },
+  { key: 'gravity', label: 'Gravity', group: 'Air & Jump', unit: 'm/s²', min: 8.0, max: 35.0, step: 0.5, defaultValue: 22.5 },
+  { key: 'airAccel', label: 'Air accel', group: 'Air & Jump', unit: '', min: 0.0, max: 18.0, step: 0.25, defaultValue: 9.5 },
+  { key: 'airMaxSpeed', label: 'Air max speed', group: 'Air & Jump', unit: 'm/s', min: 0.0, max: 6.0, step: 0.1, defaultValue: 3.5 },
   { key: 'landingPenaltyMinAirTime', label: 'Landing penalty air time', group: 'Air & Jump', unit: 's', min: 0.1, max: 1.0, step: 0.05, defaultValue: 0.35 },
-  { key: 'landingSpeedRetention', label: 'Landing speed retention', group: 'Air & Jump', unit: '×', min: 0.4, max: 1.0, step: 0.02, defaultValue: 0.88 },
+  { key: 'landingSpeedRetention', label: 'Landing speed retention', group: 'Air & Jump', unit: '×', min: 0.4, max: 1.0, step: 0.02, defaultValue: 0.9 },
 
   { key: 'stepHeight', label: 'Step height', group: 'Traversal', unit: 'm', min: 0.04, max: 0.64, step: 0.02, defaultValue: 0.4 },
   { key: 'maxWalkableSlopeDeg', label: 'Max walkable slope', group: 'Traversal', unit: '°', min: 20, max: 65, step: 1, defaultValue: 46 },

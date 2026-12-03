@@ -10,6 +10,9 @@ export interface DebugFrameInfo {
   state: PlayerState;
   weapon: WeaponState;
   aimDistance: number | null;
+  netMode: 'solo' | 'host' | 'client';
+  peerCount: number;
+  pingMs: number;
 }
 
 const HISTORY_LEN = 120;
@@ -102,6 +105,12 @@ export class DebugOverlay {
       ['Crouch / lean', `${(s.crouchFraction * 100).toFixed(0)}% / ${(s.leanEffective * 100).toFixed(0)}%`],
       ['Spread / recoil', `${info.weapon.currentSpreadDeg.toFixed(2)}° / #${info.weapon.recoilProgress.toFixed(1)}`],
       ['Aim ray dist', info.aimDistance !== null ? `${info.aimDistance.toFixed(2)} m` : '—'],
+      [
+        'Net / ping',
+        info.netMode === 'solo'
+          ? 'Solo'
+          : `${info.netMode.toUpperCase()} (${info.peerCount} peers · ${info.pingMs} ms)`,
+      ],
     ];
 
     this.gridEl.innerHTML = rows

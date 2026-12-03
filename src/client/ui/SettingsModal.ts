@@ -272,12 +272,12 @@ export class SettingsModal {
   }
 
   private renderVideoTab(): void {
-    // Horizontal FOV (70..110, default 103)
-    const fovWrap = this.makeRangeControl(this.settings.fov, 70, 110, 1, '°', (v) => {
+    // Horizontal FOV (75..125, default 112)
+    const fovWrap = this.makeRangeControl(this.settings.fov, 75, 125, 1, '°', (v) => {
       this.settings.fov = v;
       this.emit();
     });
-    this.addRow('Horizontal FOV', 'Default 103° (Valorant standard)', fovWrap);
+    this.addRow('Horizontal FOV', 'Default 112° (+ dynamic run-speed FOV kick)', fovWrap);
 
     // Render scale
     const scaleWrap = this.makeRangeControl(
