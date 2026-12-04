@@ -4,6 +4,7 @@ import {
   ActiveGrenade,
   ActiveSmokeCloud,
   DEFAULT_MAP_CONFIG,
+  GrenadeKind,
   HEALTH_PICKUP_AMOUNT,
   HitZone,
   MapConfig,
@@ -33,12 +34,14 @@ import {
   getActiveAdsZoom,
   getCameraPose,
   getCameraRecoilOffsetRad,
+  getGrenadeFuseSec,
   getLogicalSelectedWeapon,
   getWeaponMoveSpeedScale,
   interpolatePlayerState,
   isPlayerWithinPickup,
   len2,
   markMeleeHitResolved,
+  predictGrenadeTrajectory,
   raycastWorld,
   refillGrenadeAmmo,
   refillReserveAmmo,
@@ -126,6 +129,8 @@ function bootstrap(): void {
 
   const renderer = new SceneRenderer(root, world, dummies, settings);
   const viewmodel = new ViewmodelRenderer(renderer.renderer);
+  viewmodel.setTimeOfDay(world.timeOfDay);
+  viewmodel.setFlashlightEnabled(renderer.isFlashlightEnabled());
   const effects = new EffectsManager(renderer.scene);
   const sound = new SoundEngine();
   sound.setVolume(settings.masterVolume);
@@ -205,6 +210,9 @@ function bootstrap(): void {
     activeSmokeClouds.length = 0;
     effects.clearDecals();
     renderer.loadWorld(world, dummies);
+    viewmodel.setTimeOfDay(world.timeOfDay);
+    viewmodel.setFlashlightEnabled(renderer.isFlashlightEnabled());
+    hud.setFlashlightState(renderer.isFlashlightEnabled(), world.timeOfDay === 'night');
     hud.setMapSelection(nextCfg.preset);
     resetToSpawn();
     if (notifyHost && net.getMode() === 'host') {
@@ -477,6 +485,12 @@ function bootstrap(): void {
     onToggleDebug: () => {
       debugOverlay.toggle();
     },
+    onToggleFlashlight: () => {
+      const on = renderer.toggleFlashlight();
+      viewmodel.setFlashlightEnabled(on);
+      hud.setFlashlightState(on, world.timeOfDay === 'night');
+      sound.playFlashlightToggle();
+    },
     onScoreboard: (held) => {
       hud.setScoreboardHeld(held);
     },
@@ -499,6 +513,7 @@ function bootstrap(): void {
       renderer.applySettings(updated);
       sound.setVolume(updated.masterVolume);
       hud.applySettings(updated);
+      hud.setFlashlightState(renderer.isFlashlightEnabled(), world.timeOfDay === 'night');
       menuHub.updateSettings(updated);
     },
     onBeginKeyCapture: (cb) => input.beginKeyCapture(cb),
@@ -563,6 +578,7 @@ function bootstrap(): void {
       net.requestSwapTeam();
     },
   });
+  hud.setFlashlightState(renderer.isFlashlightEnabled(), world.timeOfDay === 'night');
 
   const menuHub = new MenuHub(root, settings, account, currentMapConfig, currentRules, net.getStatus(), {
     onPlaySolo: (mapCfg, rules) => {
@@ -767,6 +783,8 @@ function bootstrap(): void {
           if (wEvents.dryFire) sound.playDryFire();
           if (wEvents.reloadCue) sound.playReloadCue(wEvents.reloadCue, currWeapon.active);
           if (wEvents.meleeChargeReady) sound.playMeleeChargeReady();
+          if (wEvents.grenadePinPulled) sound.playGrenadePinPull();
+          if (wEvents.grenadeCancelled) sound.playGrenadeCancel();
 
           if (wEvents.shot) {
             spawnLocalFireVfx(wEvents.shot, useDummies);
@@ -857,6 +875,8 @@ function bootstrap(): void {
                   meleeStarted: null,
                   melee: null,
                   meleeChargeReady: false,
+                  grenadePinPulled: false,
+                  grenadeCancelled: false,
                   grenadeThrown: null,
                   reloadStarted: false,
                   reloadEmpty: false,
@@ -920,6 +940,8 @@ function bootstrap(): void {
         if (wEvents.dryFire) sound.playDryFire();
         if (wEvents.reloadCue) sound.playReloadCue(wEvents.reloadCue, currWeapon.active);
         if (wEvents.meleeChargeReady) sound.playMeleeChargeReady();
+        if (wEvents.grenadePinPulled) sound.playGrenadePinPull();
+        if (wEvents.grenadeCancelled) sound.playGrenadeCancel();
 
         if (wEvents.meleeStarted) {
           const started = wEvents.meleeStarted;
@@ -932,24 +954,47 @@ function bootstrap(): void {
           const basePitch = input.getLivePitch();
           const eyePose = getCameraPose(currState, tunables, baseYaw, basePitch);
           const cosP = Math.cos(basePitch);
-          activeGrenades.push(
-            createThrownGrenade(
-              nextLocalGrenadeId++,
-              thrown.kind,
-              1,
-              currentSpawnSide,
-              eyePose.x,
-              eyePose.y,
-              eyePose.z,
-              -Math.sin(baseYaw) * cosP,
-              Math.sin(basePitch),
-              -Math.cos(baseYaw) * cosP,
-              currState.vx,
-              currState.vz,
-              thrown.underhand,
-            ),
-          );
-          sound.playGrenadeThrow();
+          const dirX = -Math.sin(baseYaw) * cosP;
+          const dirY = Math.sin(basePitch);
+          const dirZ = -Math.cos(baseYaw) * cosP;
+          if (thrown.overcookedInHand || thrown.remainingFuseSec <= 0.01) {
+            // Held until fuse ran out -> detonates right in hand on this tick!
+            activeGrenades.push({
+              id: nextLocalGrenadeId++,
+              kind: thrown.kind,
+              ownerId: 1,
+              ownerTeam: currentSpawnSide,
+              x: eyePose.x + dirX * 0.25,
+              y: eyePose.y - 0.12,
+              z: eyePose.z + dirZ * 0.25,
+              vx: 0,
+              vy: 0,
+              vz: 0,
+              fuseSec: 0,
+              bounces: 0,
+              settled: true,
+            });
+          } else {
+            activeGrenades.push(
+              createThrownGrenade(
+                nextLocalGrenadeId++,
+                thrown.kind,
+                1,
+                currentSpawnSide,
+                eyePose.x,
+                eyePose.y,
+                eyePose.z,
+                dirX,
+                dirY,
+                dirZ,
+                currState.vx,
+                currState.vz,
+                thrown.underhand,
+                thrown.remainingFuseSec,
+              ),
+            );
+            sound.playGrenadeThrow();
+          }
           soloGrenadeRefillTimerSec = 3.2;
         }
 
@@ -1220,6 +1265,46 @@ function bootstrap(): void {
     const remotePlayers = net.updateVisualsAndGetRemotePlayers(frameSec, nowMs);
     renderer.syncRemotePlayers(remotePlayers, net.getLocalTeam(), pose, world, !isTeamMode(ms.mode));
     renderer.syncProjectiles(activeGrenades, activeSmokeClouds);
+
+    // Translucent live trajectory arc + bounce & drop preview while holding/cooking a grenade
+    const activeWSpec = WEAPONS[currWeapon.active];
+    const showGrenadePreview =
+      isAliveNow &&
+      !menuOrbit &&
+      activeWSpec.isGrenade &&
+      currWeapon.slots[currWeapon.active].ammoInMag > 0 &&
+      currWeapon.grenadeThrowTimerSec <= 0;
+    if (showGrenadePreview) {
+      const gKind = currWeapon.active as GrenadeKind;
+      const cosP = Math.cos(pose.pitch);
+      const dirX = -Math.sin(pose.yaw) * cosP;
+      const dirY = Math.sin(pose.pitch);
+      const dirZ = -Math.cos(pose.yaw) * cosP;
+      const remFuse = currWeapon.grenadeCooking
+        ? Math.max(0.05, currWeapon.grenadeFuseRemainingSec)
+        : getGrenadeFuseSec(gKind);
+      const fuseFrac =
+        currWeapon.grenadeCooking && currWeapon.grenadeFuseMaxSec > 0
+          ? currWeapon.grenadeFuseRemainingSec / currWeapon.grenadeFuseMaxSec
+          : 1;
+      const preview = predictGrenadeTrajectory(
+        gKind,
+        pose.x,
+        pose.y,
+        pose.z,
+        dirX,
+        dirY,
+        dirZ,
+        currState.vx,
+        currState.vz,
+        currWeapon.grenadeCooking ? currWeapon.grenadeCookUnderhand : false,
+        world,
+        remFuse,
+      );
+      renderer.syncGrenadeTrajectory(preview, gKind, currWeapon.grenadeCooking, fuseFrac);
+    } else {
+      renderer.syncGrenadeTrajectory(null, 'frag', false, 1);
+    }
 
     const pickupsToRender = netMode === 'host' ? net.getHostPickups() : activePickups;
     renderer.syncPickups(pickupsToRender, elapsedSec);

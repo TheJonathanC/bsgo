@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   ALL_WEAPON_IDS,
+  TimeOfDayId,
   WEAPONS,
   WeaponId,
   WeaponState,
@@ -27,16 +28,23 @@ function easeInOutQuad(t: number): number {
 
 /**
  * Separate FOV 54° depth-cleared first-person weapon renderer.
- * Renders all 10 realistic procedural weapons with studio PMREM metallic highlights
- * and signature mechanical animations (bolt cycle, pump rack, HK slap, slide lock, grenade throw).
+ * Renders all 10 realistic procedural weapons with time-of-day matched PBR lighting
+ * and signature mechanical animations (bolt cycle, pump rack, HK slap, slide lock, grenade cooking/throw).
  */
 export class ViewmodelRenderer {
   readonly scene = new THREE.Scene();
   readonly camera: THREE.PerspectiveCamera;
 
   private readonly rigs: Record<WeaponId, WeaponRig>;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly keyLight: THREE.DirectionalLight;
+  private readonly fillLight: THREE.DirectionalLight;
+  private readonly rimLight: THREE.DirectionalLight;
+  private readonly flashlightSpill: THREE.PointLight;
   private readonly flashLight: THREE.PointLight;
   private flashFramesRemaining = 0;
+  private currentTimeOfDay: TimeOfDayId = 'noon';
+  private flashlightEnabled = false;
 
   // Critically damped fire-kick spring
   private kickZ = 0;
@@ -64,7 +72,7 @@ export class ViewmodelRenderer {
       10,
     );
 
-    // High-contrast studio PMREM environment so brushed steel, chrome, and walnut catch crisp highlights
+    // High-contrast studio PMREM environment scaled dynamically by time of day
     const pmrem = new THREE.PMREMGenerator(webglRenderer);
     const envScene = new THREE.Scene();
     envScene.background = new THREE.Color(0x283548);
@@ -98,18 +106,31 @@ export class ViewmodelRenderer {
 
     const envRT = pmrem.fromScene(envScene, 0.03);
     this.scene.environment = envRT.texture;
+    this.scene.environmentIntensity = 0.88;
     pmrem.dispose();
 
-    const hemi = new THREE.HemisphereLight(0xdcebff, 0x353c48, 0.95);
-    const keyLight = new THREE.DirectionalLight(0xfff6e8, 1.7);
-    keyLight.position.set(1.6, 2.6, 1.4);
-    const fillLight = new THREE.DirectionalLight(0xeef6ff, 1.15);
-    fillLight.position.set(-2.4, 1.8, 2.0);
-    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.9);
-    rimLight.position.set(-2.2, 1.3, -1.6);
+    this.hemiLight = new THREE.HemisphereLight(0xdcebff, 0x353c48, 0.92);
+    this.keyLight = new THREE.DirectionalLight(0xfff6e8, 1.6);
+    this.keyLight.position.set(1.6, 2.6, 1.4);
+    this.fillLight = new THREE.DirectionalLight(0xeef6ff, 1.05);
+    this.fillLight.position.set(-2.4, 1.8, 2.0);
+    this.rimLight = new THREE.DirectionalLight(0x93c5fd, 0.85);
+    this.rimLight.position.set(-2.2, 1.3, -1.6);
+
+    // Subtle warm spill light along front rail/muzzle when tactical flashlight is toggled on
+    this.flashlightSpill = new THREE.PointLight(0xfff1d6, 0, 1.45, 1.6);
+    this.flashlightSpill.position.set(0.24, -0.1, -0.78);
+
     this.flashLight = new THREE.PointLight(0xffb454, 0, 2.6);
     this.flashLight.position.set(0.12, -0.06, -0.8);
-    this.scene.add(hemi, keyLight, fillLight, rimLight, this.flashLight);
+    this.scene.add(
+      this.hemiLight,
+      this.keyLight,
+      this.fillLight,
+      this.rimLight,
+      this.flashlightSpill,
+      this.flashLight,
+    );
 
     const mats = createViewmodelMaterials();
     const flashTex = createMuzzleFlashTexture();
@@ -118,6 +139,70 @@ export class ViewmodelRenderer {
     for (const id of ALL_WEAPON_IDS) {
       this.scene.add(this.rigs[id].root);
       this.rigs[id].root.visible = id === 'ak47';
+    }
+  }
+
+  setTimeOfDay(tod: TimeOfDayId): void {
+    this.currentTimeOfDay = tod;
+    if (tod === 'night') {
+      this.scene.environmentIntensity = 0.16;
+      this.hemiLight.color.setHex(0x283e66);
+      this.hemiLight.groundColor.setHex(0x0b1018);
+      this.hemiLight.intensity = 0.34;
+      this.keyLight.color.setHex(0x88b2f2);
+      this.keyLight.intensity = 0.38;
+      this.fillLight.color.setHex(0x1f304d);
+      this.fillLight.intensity = 0.22;
+      this.rimLight.color.setHex(0x6da1f5);
+      this.rimLight.intensity = 0.44;
+    } else if (tod === 'golden') {
+      this.scene.environmentIntensity = 0.68;
+      this.hemiLight.color.setHex(0xffd7ad);
+      this.hemiLight.groundColor.setHex(0x3a3242);
+      this.hemiLight.intensity = 0.78;
+      this.keyLight.color.setHex(0xffb56b);
+      this.keyLight.intensity = 1.5;
+      this.fillLight.color.setHex(0x8ba2c7);
+      this.fillLight.intensity = 0.65;
+      this.rimLight.color.setHex(0xffc98b);
+      this.rimLight.intensity = 0.85;
+    } else if (tod === 'overcast') {
+      this.scene.environmentIntensity = 0.7;
+      this.hemiLight.color.setHex(0xc6d4e0);
+      this.hemiLight.groundColor.setHex(0x4a525c);
+      this.hemiLight.intensity = 1.0;
+      this.keyLight.color.setHex(0xdbe5f0);
+      this.keyLight.intensity = 0.9;
+      this.fillLight.color.setHex(0xc5d2de);
+      this.fillLight.intensity = 0.75;
+      this.rimLight.color.setHex(0x9fb5cc);
+      this.rimLight.intensity = 0.5;
+    } else {
+      // noon
+      this.scene.environmentIntensity = 0.88;
+      this.hemiLight.color.setHex(0xdcebff);
+      this.hemiLight.groundColor.setHex(0x353c48);
+      this.hemiLight.intensity = 0.92;
+      this.keyLight.color.setHex(0xfff6e8);
+      this.keyLight.intensity = 1.6;
+      this.fillLight.color.setHex(0xeef6ff);
+      this.fillLight.intensity = 1.05;
+      this.rimLight.color.setHex(0x93c5fd);
+      this.rimLight.intensity = 0.85;
+    }
+    this.syncFlashlightSpill();
+  }
+
+  setFlashlightEnabled(on: boolean): void {
+    this.flashlightEnabled = on;
+    this.syncFlashlightSpill();
+  }
+
+  private syncFlashlightSpill(): void {
+    if (!this.flashlightEnabled) {
+      this.flashlightSpill.intensity = 0;
+    } else {
+      this.flashlightSpill.intensity = this.currentTimeOfDay === 'night' ? 0.95 : 0.25;
     }
   }
 
@@ -289,25 +374,37 @@ export class ViewmodelRenderer {
       }
     }
 
-    // Grenade pin-pull & throw animation
+    // Grenade pin-pull, cooking wind-back + fuse tremor, and release throw animation
     if (spec.isGrenade) {
       rig.mag.position.copy(rig.magRestPos);
-      if (weapon.grenadeThrowTimerSec > 0 && weapon.grenadeThrowDurationSec > 0) {
+      rig.mag.visible = true;
+      if (weapon.grenadeCooking) {
+        const fuseFrac =
+          weapon.grenadeFuseMaxSec > 0
+            ? clamp(1 - weapon.grenadeFuseRemainingSec / weapon.grenadeFuseMaxSec, 0, 1)
+            : 0;
+        const pull = easeOutCubic(clamp(fuseFrac * 5.5, 0, 1));
+        // Pull pin cleanly out of the fuse head
+        rig.mag.position.x = rig.magRestPos.x - pull * 0.085;
+        rig.mag.position.y = rig.magRestPos.y + pull * 0.03;
+        if (pull > 0.85) rig.mag.visible = false;
+
+        // Escalating subtle tremor as fuse runs down
+        const danger = clamp((fuseFrac - 0.38) / 0.62, 0, 1);
+        const tremor = danger * Math.sin(performance.now() * 0.075) * 0.0055;
+
+        offX += pull * 0.045 + tremor;
+        offZ += pull * 0.125;
+        offY += weapon.grenadeCookUnderhand ? -pull * 0.085 : pull * 0.085;
+        rotX += weapon.grenadeCookUnderhand ? -pull * 0.42 : pull * 0.48;
+        rotZ -= pull * 0.16;
+      } else if (weapon.grenadeThrowTimerSec > 0 && weapon.grenadeThrowDurationSec > 0) {
+        rig.mag.visible = false;
         const p = 1 - weapon.grenadeThrowTimerSec / weapon.grenadeThrowDurationSec;
-        if (p < 0.3) {
-          // Pull pin + wind back
-          const w = easeOutCubic(p / 0.3);
-          rig.mag.position.x = rig.magRestPos.x - w * 0.055;
-          offZ += w * 0.12;
-          offY += weapon.grenadeThrowUnderhand ? -w * 0.08 : w * 0.08;
-          rotX += weapon.grenadeThrowUnderhand ? -w * 0.4 : w * 0.45;
-        } else {
-          // Whip forward & release out of frame
-          const t = easeOutCubic((p - 0.3) / 0.7);
-          offZ -= t * 0.38;
-          offY += weapon.grenadeThrowUnderhand ? t * 0.12 : -t * 0.14;
-          rotX -= t * 0.8;
-        }
+        const t = easeOutCubic(p);
+        offZ += lerp(0.12, -0.4, t);
+        offY += weapon.grenadeThrowUnderhand ? lerp(-0.08, 0.14, t) : lerp(0.08, -0.15, t);
+        rotX += lerp(0.42, -0.82, t);
       }
     }
 

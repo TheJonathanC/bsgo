@@ -64,10 +64,17 @@ export const FLASH_MAX_RADIUS = 19.0;
 export const SMOKE_RADIUS = 4.6;
 export const SMOKE_DURATION_SEC = 13.0;
 
+export interface GrenadeTrajectoryPreview {
+  points: Array<{ x: number; y: number; z: number }>;
+  bounces: Array<{ x: number; y: number; z: number }>;
+  endPoint: { x: number; y: number; z: number };
+  detonatesMidAir: boolean;
+}
+
 export function getGrenadeFuseSec(kind: GrenadeKind): number {
-  if (kind === 'flash') return 1.45;
-  if (kind === 'smoke') return 1.65;
-  return 2.15; // frag
+  if (kind === 'flash') return 1.6;
+  if (kind === 'smoke') return 1.7;
+  return 2.5; // frag (cookable; overcooking blows up in hand)
 }
 
 export function createThrownGrenade(
@@ -84,9 +91,11 @@ export function createThrownGrenade(
   playerVx: number,
   playerVz: number,
   underhand: boolean,
+  remainingFuseSec?: number,
 ): ActiveGrenade {
   const throwSpeed = underhand ? 10.2 : 18.8;
   const upBoost = underhand ? 1.8 : 2.8;
+  const fuse = remainingFuseSec !== undefined ? Math.max(0, remainingFuseSec) : getGrenadeFuseSec(kind);
   return {
     id,
     kind,
@@ -98,9 +107,92 @@ export function createThrownGrenade(
     vx: dirX * throwSpeed + playerVx * 0.28,
     vy: dirY * throwSpeed + upBoost,
     vz: dirZ * throwSpeed + playerVz * 0.28,
-    fuseSec: getGrenadeFuseSec(kind),
+    fuseSec: fuse,
     bounces: 0,
     settled: false,
+  };
+}
+
+/**
+ * Simulates the exact deterministic grenade arc, wall/floor bounces, and detonation/rest point
+ * for the live translucent trajectory preview.
+ */
+export function predictGrenadeTrajectory(
+  kind: GrenadeKind,
+  ox: number,
+  oy: number,
+  oz: number,
+  dirX: number,
+  dirY: number,
+  dirZ: number,
+  playerVx: number,
+  playerVz: number,
+  underhand: boolean,
+  world: World,
+  remainingFuseSec?: number,
+): GrenadeTrajectoryPreview {
+  const sim = createThrownGrenade(
+    0,
+    kind,
+    0,
+    'red',
+    ox,
+    oy,
+    oz,
+    dirX,
+    dirY,
+    dirZ,
+    playerVx,
+    playerVz,
+    underhand,
+    remainingFuseSec,
+  );
+  const list: ActiveGrenade[] = [sim];
+  const points: Array<{ x: number; y: number; z: number }> = [{ x: sim.x, y: sim.y, z: sim.z }];
+  const bounces: Array<{ x: number; y: number; z: number }> = [];
+
+  const maxSteps = Math.min(200, Math.max(1, Math.ceil((sim.fuseSec + 0.05) / TICK_DT)));
+  let lastX = sim.x;
+  let lastY = sim.y;
+  let lastZ = sim.z;
+  let detonatesMidAir = false;
+
+  for (let step = 0; step < maxSteps && list.length > 0; step++) {
+    const res = stepGrenades(list, world, TICK_DT);
+    for (const b of res.bounces) {
+      bounces.push({ x: b.x, y: b.y, z: b.z });
+      points.push({ x: b.x, y: b.y, z: b.z });
+    }
+    if (res.detonations.length > 0) {
+      const det = res.detonations[0]!;
+      lastX = det.x;
+      lastY = det.y;
+      lastZ = det.z;
+      points.push({ x: det.x, y: det.y, z: det.z });
+      detonatesMidAir = !sim.settled;
+      break;
+    }
+    const curr = list[0];
+    if (curr) {
+      lastX = curr.x;
+      lastY = curr.y;
+      lastZ = curr.z;
+      // Sample every 2 ticks (~32 Hz) for a super smooth, lightweight curve
+      if (step % 2 === 1) {
+        points.push({ x: curr.x, y: curr.y, z: curr.z });
+      }
+      if (curr.settled) {
+        points.push({ x: curr.x, y: curr.y, z: curr.z });
+        break;
+      }
+    }
+  }
+
+  return {
+    points,
+    bounces,
+    endPoint: { x: lastX, y: lastY, z: lastZ },
+    detonatesMidAir,
   };
 }
 

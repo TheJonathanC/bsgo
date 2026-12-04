@@ -513,6 +513,8 @@ export class HostServer {
       meleeStarted: null,
       melee: null,
       meleeChargeReady: false,
+      grenadePinPulled: false,
+      grenadeCancelled: false,
       grenadeThrown: null,
       reloadStarted: false,
       reloadEmpty: false,
@@ -963,6 +965,19 @@ export class HostServer {
     const dirY = Math.sin(basePitch);
     const dirZ = -Math.cos(baseYaw) * cosP;
 
+    if (thrown.overcookedInHand || thrown.remainingFuseSec <= 0.01) {
+      this.resolveAuthoritativeGrenadeDetonation({
+        id: this.nextGrenadeId++,
+        kind: thrown.kind,
+        ownerId: thrower.id,
+        ownerTeam: thrower.team,
+        x: eye.x + dirX * 0.25,
+        y: eye.y - 0.12,
+        z: eye.z + dirZ * 0.25,
+      });
+      return;
+    }
+
     const g = createThrownGrenade(
       this.nextGrenadeId++,
       thrown.kind,
@@ -977,6 +992,7 @@ export class HostServer {
       thrower.state.vx,
       thrower.state.vz,
       thrown.underhand,
+      thrown.remainingFuseSec,
     );
     this.grenades.push(g);
 

@@ -295,7 +295,8 @@ export class MenuHub {
       ['Q / E', 'Lean'],
       ['1–4', 'Weapons'],
       ['F', 'Quick Knife'],
-      ['G', 'Grenade'],
+      ['C', 'Grenade'],
+      ['T', 'Flashlight'],
       ['V', 'Inspect'],
       ['TAB', 'Scoreboard'],
     ];
@@ -830,7 +831,7 @@ export class MenuHub {
     wrap.append(
       makeSection('SLOT 1', 'PRIMARY WEAPON', PRIMARY_WEAPONS, 'primary'),
       makeSection('SLOT 2', 'SIDEARM', SECONDARY_WEAPONS, 'secondary'),
-      makeSection('SLOT 4 · G', 'TACTICAL ORDNANCE', GRENADE_WEAPONS, 'grenade'),
+      makeSection('SLOT 4 · C', 'TACTICAL ORDNANCE', GRENADE_WEAPONS, 'grenade'),
     );
 
     const meleeNote = el('div', 'mh-melee-banner');

@@ -1,6 +1,6 @@
 import { InputButton, PlayerInput, TICK_DT } from './input';
 import { clamp, degToRad, len2, lerp } from './math';
-import { GrenadeKind } from './projectiles';
+import { GrenadeKind, getGrenadeFuseSec } from './projectiles';
 import { SeededRng } from './rng';
 import { MovementTunables } from './tunables';
 
@@ -699,6 +699,8 @@ export interface MeleeEvent {
 export interface GrenadeThrowEvent {
   kind: GrenadeWeaponId;
   underhand: boolean;
+  remainingFuseSec: number;
+  overcookedInHand?: boolean;
 }
 
 export type ReloadCue = 'mag_out' | 'mag_in' | 'rack' | 'shell_in' | 'bolt_cycle' | 'pump_rack';
@@ -708,6 +710,8 @@ export interface WeaponStepEvents {
   meleeStarted: MeleeStartEvent | null;
   melee: MeleeEvent | null;
   meleeChargeReady: boolean;
+  grenadePinPulled: boolean;
+  grenadeCancelled: boolean;
   grenadeThrown: GrenadeThrowEvent | null;
   dryFire: boolean;
   equipped: WeaponId | null;
@@ -752,7 +756,12 @@ export interface WeaponState {
   meleeSwingChargeFrac: number;
   meleeReturnWeapon: WeaponId | null;
 
-  // Grenade throw animation & auto-return state
+  // Grenade cooking, throw animation & auto-return state
+  grenadeCooking: boolean;
+  grenadeCookUnderhand: boolean;
+  grenadeFuseRemainingSec: number;
+  grenadeFuseMaxSec: number;
+  grenadePendingFuseSec: number;
   grenadeThrowTimerSec: number;
   grenadeThrowDurationSec: number;
   grenadeThrowUnderhand: boolean;
@@ -765,6 +774,7 @@ export interface WeaponState {
 
   prevFireHeld: boolean;
   prevAdsHeld: boolean;
+  prevReloadHeld: boolean;
   prevMeleeHeld: boolean;
   prevGrenadeHeld: boolean;
   prevZoomToggleHeld: boolean;
@@ -828,6 +838,11 @@ export function createInitialWeaponState(
     meleeChargeFrac: 0,
     meleeSwingChargeFrac: 0,
     meleeReturnWeapon: null,
+    grenadeCooking: false,
+    grenadeCookUnderhand: false,
+    grenadeFuseRemainingSec: 0,
+    grenadeFuseMaxSec: 0,
+    grenadePendingFuseSec: 0,
     grenadeThrowTimerSec: 0,
     grenadeThrowDurationSec: 0,
     grenadeThrowUnderhand: false,
@@ -838,6 +853,7 @@ export function createInitialWeaponState(
     inspectDurationSec: 1.05,
     prevFireHeld: false,
     prevAdsHeld: false,
+    prevReloadHeld: false,
     prevMeleeHeld: false,
     prevGrenadeHeld: false,
     prevZoomToggleHeld: false,
@@ -1037,6 +1053,8 @@ export function stepWeapon(
     meleeStarted: null,
     melee: null,
     meleeChargeReady: false,
+    grenadePinPulled: false,
+    grenadeCancelled: false,
     grenadeThrown: null,
     dryFire: false,
     equipped: null,
@@ -1069,6 +1087,11 @@ export function stepWeapon(
     s.meleeChargeFrac = 0;
     s.meleeSwingChargeFrac = 0;
     s.meleeReturnWeapon = null;
+    s.grenadeCooking = false;
+    s.grenadeCookUnderhand = false;
+    s.grenadeFuseRemainingSec = 0;
+    s.grenadeFuseMaxSec = 0;
+    s.grenadePendingFuseSec = 0;
     s.grenadeThrowTimerSec = 0;
     s.grenadeThrowDurationSec = 0;
     s.grenadeThrowReleased = false;
@@ -1084,11 +1107,14 @@ export function stepWeapon(
     events.equipped = target;
   };
 
-  // 1. Manual weapon switch
+  // 1. Manual weapon switch (also safely cancels any held/cooked grenade)
   if (command.switchTo && (command.switchTo !== s.active || s.meleeReturnWeapon !== null)) {
     const targetSpec = WEAPONS[command.switchTo];
     // Prevent switching to an empty grenade slot
     if (!targetSpec.isGrenade || s.slots[command.switchTo].ammoInMag > 0) {
+      if (s.grenadeCooking) {
+        events.grenadeCancelled = true;
+      }
       if (targetSpec.isGrenade && !WEAPONS[s.active].isGrenade) {
         s.grenadeReturnWeapon = s.meleeReturnWeapon ?? s.active;
       }
@@ -1110,11 +1136,11 @@ export function stepWeapon(
     s.cycleTimerSec = Math.max(0, s.cycleTimerSec - TICK_DT);
   }
 
-  // Grenade throw progression & auto-return
+  // Grenade throw release progression & auto-return
   if (s.grenadeThrowTimerSec > 0) {
     s.grenadeThrowTimerSec = Math.max(0, s.grenadeThrowTimerSec - TICK_DT);
     const elapsed = s.grenadeThrowDurationSec - s.grenadeThrowTimerSec;
-    if (!s.grenadeThrowReleased && elapsed >= 0.09) {
+    if (!s.grenadeThrowReleased && elapsed >= 0.06) {
       s.grenadeThrowReleased = true;
       const gId = s.active;
       if (WEAPONS[gId].isGrenade && s.slots[gId].ammoInMag > 0) {
@@ -1122,6 +1148,7 @@ export function stepWeapon(
         events.grenadeThrown = {
           kind: gId as GrenadeWeaponId,
           underhand: s.grenadeThrowUnderhand,
+          remainingFuseSec: s.grenadePendingFuseSec > 0 ? s.grenadePendingFuseSec : getGrenadeFuseSec(gId as GrenadeWeaponId),
         };
       }
     }
@@ -1157,6 +1184,8 @@ export function stepWeapon(
   const firePressed = fireHeld && !s.prevFireHeld;
   const adsHeld = (input.buttons & InputButton.ADS) !== 0;
   const adsPressed = adsHeld && !s.prevAdsHeld;
+  const reloadHeld = (input.buttons & InputButton.RELOAD) !== 0;
+  const reloadPressed = reloadHeld && !s.prevReloadHeld;
   const meleeHeld = (input.buttons & InputButton.MELEE) !== 0;
   const meleePressed = meleeHeld && !s.prevMeleeHeld;
   const grenadeHeld = (input.buttons & InputButton.GRENADE) !== 0;
@@ -1164,10 +1193,15 @@ export function stepWeapon(
   const zoomToggleHeld = (input.buttons & InputButton.ZOOM_TOGGLE) !== 0;
   const zoomTogglePressed = zoomToggleHeld && !s.prevZoomToggleHeld;
 
-  // Quick Grenade equip (G key)
+  // Grenade key (C by default): equip grenade into hand, or press again to cancel & stow back to gun!
   if (grenadePressed && s.meleeTimerSec <= 0 && s.grenadeThrowTimerSec <= 0) {
     const gId = s.loadout.grenade;
-    if (s.active !== gId && s.slots[gId].ammoInMag > 0) {
+    if (s.active === gId) {
+      events.grenadeCancelled = true;
+      const ret = s.grenadeReturnWeapon ?? s.loadout.primary;
+      s.grenadeReturnWeapon = null;
+      switchWeaponTo(ret, 0.22);
+    } else if (s.slots[gId].ammoInMag > 0) {
       s.grenadeReturnWeapon = s.active;
       switchWeaponTo(gId);
     }
@@ -1185,6 +1219,8 @@ export function stepWeapon(
     s.cycleTimerSec = 0;
     s.inspectTimerSec = 0;
     s.adsFraction = 0;
+    s.grenadeCooking = false;
+    s.grenadeFuseRemainingSec = 0;
     s.meleeKind = kind;
     s.meleeHitResolved = false;
     s.meleeActiveTicks = 0;
@@ -1309,25 +1345,67 @@ export function stepWeapon(
     }
   }
 
-  const spec = WEAPONS[s.active];
-  const slot = s.slots[s.active];
-
-  // 3c. Grenade throwing (LMB = full throw, RMB = short underhand lob)
+  // 3c. Held grenade cooking, release-to-throw, R-to-cancel, and overcook detonation in hand!
   if (
-    spec.isGrenade &&
+    WEAPONS[s.active].isGrenade &&
     s.equipTimerSec <= 0 &&
     s.meleeTimerSec <= 0 &&
     s.grenadeThrowTimerSec <= 0 &&
-    slot.ammoInMag > 0 &&
-    (firePressed || adsPressed)
+    s.slots[s.active].ammoInMag > 0
   ) {
-    s.grenadeThrowUnderhand = adsPressed && !firePressed;
-    s.grenadeThrowDurationSec = 0.28;
-    s.grenadeThrowTimerSec = 0.28;
-    s.grenadeThrowReleased = false;
-    s.inspectTimerSec = 0;
-    s.punchPitchVel -= 7;
+    const gId = s.active as GrenadeWeaponId;
+
+    if (reloadPressed) {
+      // Cancel throw (re-pin and return cleanly to primary/previous weapon without spending ammo)
+      events.grenadeCancelled = true;
+      const ret = s.grenadeReturnWeapon ?? s.loadout.primary;
+      s.grenadeReturnWeapon = null;
+      switchWeaponTo(ret, 0.22);
+    } else if (!s.grenadeCooking) {
+      if (firePressed || adsPressed) {
+        const maxFuse = getGrenadeFuseSec(gId);
+        s.grenadeCooking = true;
+        s.grenadeCookUnderhand = adsPressed && !firePressed;
+        s.grenadeFuseMaxSec = maxFuse;
+        s.grenadeFuseRemainingSec = maxFuse;
+        s.inspectTimerSec = 0;
+        events.grenadePinPulled = true;
+      }
+    } else {
+      // Currently cooking in hand!
+      s.grenadeFuseRemainingSec = Math.max(0, s.grenadeFuseRemainingSec - TICK_DT);
+
+      if (s.grenadeFuseRemainingSec <= 0) {
+        // Held too long -> explodes right in your hand!
+        s.slots[gId].ammoInMag -= 1;
+        s.grenadeCooking = false;
+        s.grenadeFuseRemainingSec = 0;
+        events.grenadeThrown = {
+          kind: gId,
+          underhand: s.grenadeCookUnderhand,
+          remainingFuseSec: 0,
+          overcookedInHand: true,
+        };
+        const ret = s.grenadeReturnWeapon ?? s.loadout.primary;
+        s.grenadeReturnWeapon = null;
+        switchWeaponTo(ret, 0.28);
+      } else if (!fireHeld && !adsHeld) {
+        // Released mouse button -> throw immediately with the remaining cooked fuse!
+        s.grenadeCooking = false;
+        s.grenadeThrowUnderhand = s.grenadeCookUnderhand;
+        s.grenadePendingFuseSec = Math.max(0.06, s.grenadeFuseRemainingSec);
+        s.grenadeFuseRemainingSec = 0;
+        s.grenadeThrowDurationSec = 0.22;
+        s.grenadeThrowTimerSec = 0.22;
+        s.grenadeThrowReleased = false;
+        s.inspectTimerSec = 0;
+        s.punchPitchVel -= 7;
+      }
+    }
   }
+
+  const spec = WEAPONS[s.active];
+  const slot = s.slots[s.active];
 
   // 4. Reload progression (firearms only; supports both magazine & shell-by-shell interruptible reload!)
   const wantReload = (input.buttons & InputButton.RELOAD) !== 0;
@@ -1607,6 +1685,7 @@ export function stepWeapon(
   );
   s.prevFireHeld = fireHeld;
   s.prevAdsHeld = adsHeld;
+  s.prevReloadHeld = reloadHeld;
   s.prevMeleeHeld = meleeHeld;
   s.prevGrenadeHeld = grenadeHeld;
   s.prevZoomToggleHeld = zoomToggleHeld;

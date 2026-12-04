@@ -428,6 +428,14 @@ describe('sim/ deterministic 64 Hz movement & collision', () => {
     idle = runTicks(idle, 60, tactical, tunables, () => ({ yawQ: quantizeYaw(red0.yaw) }));
     expect(idle.grounded).toBe(true);
     expect(Math.hypot(idle.x - red0.x, idle.z - red0.z)).toBeLessThan(0.01);
+
+    // 3) Run straight across Mid gravel/sand floor inlay (y = 0.002 over y = 0 base floor) -> full run speed with zero stickiness!
+    let sandRun = { ...createInitialPlayerState(tactical), x: 0, y: 0.02, z: 22.0, yaw: 0 };
+    sandRun = runTicks(sandRun, 64, tactical, tunables, () => ({ moveForward: 1, yawQ: quantizeYaw(0) }));
+    expect(sandRun.grounded).toBe(true);
+    expect(len2(sandRun.vx, sandRun.vz)).toBeGreaterThan(tunables.runSpeed - 0.1);
+    // In 1.0s at 7.6 m/s (with brief ramp-up), displacement along -Z must exceed 6.8 m (would have been ~2.4 m when sticky!)
+    expect(22.0 - sandRun.z).toBeGreaterThan(6.8);
   });
 });
 

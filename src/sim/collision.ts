@@ -559,21 +559,24 @@ export function sweepCapsule(
       const d = tempContact.signedDist;
       const closing = -(dx * tempContact.nx + dy * tempContact.ny + dz * tempContact.nz);
 
+      // By convexity (AABB/OBB/Cylinder), if we are moving parallel or away from the closest point,
+      // distance is monotonically non-decreasing along the ray and can never cause a hit or restrict step size.
+      if (closing <= 1e-6) {
+        continue;
+      }
+
       if (d <= contactTol) {
-        if (closing > 1e-6) {
-          // Moving into this surface at fraction t
-          if (d < hitMinDist) {
-            hitFound = true;
-            hitMinDist = d;
-            hitNx = tempContact.nx;
-            hitNy = tempContact.ny;
-            hitNz = tempContact.nz;
-            hitSupportNy = tempContact.supportNy;
-            hitSurfaceTopY = tempContact.surfaceTopY;
-            hitSurface = tempContact.surface;
-          }
+        // Moving into this surface at fraction t
+        if (d < hitMinDist) {
+          hitFound = true;
+          hitMinDist = d;
+          hitNx = tempContact.nx;
+          hitNy = tempContact.ny;
+          hitNz = tempContact.nz;
+          hitSupportNy = tempContact.supportNy;
+          hitSurfaceTopY = tempContact.surfaceTopY;
+          hitSurface = tempContact.surface;
         }
-        // If parallel or separating while within skinWidth, do not block sweep
         continue;
       }
 
@@ -678,19 +681,18 @@ export function sweepGround(
 
       const d = tempContact.signedDist;
       const closing = maxDrop * tempContact.ny;
+      if (closing <= 1e-6) continue;
 
       if (d <= contactTol) {
-        if (closing > 1e-6) {
-          if (d < hitMinDist) {
-            hitFound = true;
-            hitMinDist = d;
-            hitNx = tempContact.nx;
-            hitNy = tempContact.ny;
-            hitNz = tempContact.nz;
-            hitSupportNy = tempContact.supportNy;
-            hitSurfaceTopY = tempContact.surfaceTopY;
-            hitSurface = tempContact.surface;
-          }
+        if (d < hitMinDist) {
+          hitFound = true;
+          hitMinDist = d;
+          hitNx = tempContact.nx;
+          hitNy = tempContact.ny;
+          hitNz = tempContact.nz;
+          hitSupportNy = tempContact.supportNy;
+          hitSurfaceTopY = tempContact.surfaceTopY;
+          hitSurface = tempContact.surface;
         }
         continue;
       }

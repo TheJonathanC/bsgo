@@ -24,6 +24,7 @@ export type BindAction =
   | 'inspect'
   | 'melee'
   | 'grenade'
+  | 'flashlight'
   | 'slot1'
   | 'slot2'
   | 'slot3'
@@ -48,6 +49,7 @@ export interface ClientSettings {
   fov: number; // Horizontal FOV in degrees (75..125, default 112)
   fovMigratedV5?: boolean;
   meleeKeysMigratedV6?: boolean;
+  grenadeKeyMigratedV8?: boolean;
   renderScale: number; // 0.5..1.0
   shadows: ShadowQuality;
   crouchMode: HoldOrToggle;
@@ -72,7 +74,8 @@ export const DEFAULT_KEYBINDS: Record<BindAction, string> = {
   reload: 'KeyR',
   inspect: 'KeyV',
   melee: 'KeyF',
-  grenade: 'KeyG',
+  grenade: 'KeyC',
+  flashlight: 'KeyT',
   slot1: 'Digit1',
   slot2: 'Digit2',
   slot3: 'Digit3',
@@ -89,10 +92,11 @@ export const BIND_LABELS: Record<BindAction, string> = {
   walk: 'Walk',
   leanLeft: 'Lean left',
   leanRight: 'Lean right',
-  reload: 'Reload',
+  reload: 'Reload / Cancel Throw',
   inspect: 'Inspect',
   melee: 'Quick melee',
   grenade: 'Grenade',
+  flashlight: 'Flashlight',
   slot1: 'Primary',
   slot2: 'Secondary',
   slot3: 'Knife',
@@ -133,6 +137,7 @@ export function createDefaultSettings(): ClientSettings {
     fov: 112,
     fovMigratedV5: true,
     meleeKeysMigratedV6: true,
+    grenadeKeyMigratedV8: true,
     renderScale: 1.0,
     shadows: 'high',
     crouchMode: 'hold',
@@ -175,6 +180,12 @@ export function loadSettings(): ClientSettings {
         merged.keybinds.inspect = 'KeyV';
       }
       merged.meleeKeysMigratedV6 = true;
+    }
+    if (!parsed.grenadeKeyMigratedV8) {
+      if (merged.keybinds.grenade === 'KeyG') {
+        merged.keybinds.grenade = 'KeyC';
+      }
+      merged.grenadeKeyMigratedV8 = true;
     }
     return merged;
   } catch {

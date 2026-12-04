@@ -92,6 +92,11 @@ export class Hud {
   private readonly hitmarkerEl: HTMLDivElement;
   private readonly meleeChargeTrackEl: HTMLDivElement;
   private readonly meleeChargeFillEl: HTMLDivElement;
+  private readonly grenadeCookEl: HTMLDivElement;
+  private readonly grenadeCookTrackEl: HTMLDivElement;
+  private readonly grenadeCookFillEl: HTMLDivElement;
+  private readonly grenadeCookHintEl: HTMLDivElement;
+  private readonly flashlightBadgeEl: HTMLDivElement;
   private readonly damageVignetteEl: HTMLDivElement;
   private readonly hitDirLayerEl: HTMLDivElement;
 
@@ -218,6 +223,15 @@ export class Hud {
     this.meleeChargeFillEl = el('div', 'melee-charge-fill');
     this.meleeChargeTrackEl.appendChild(this.meleeChargeFillEl);
 
+    this.grenadeCookEl = el('div', 'grenade-cook');
+    this.grenadeCookTrackEl = el('div', 'grenade-cook-track');
+    this.grenadeCookFillEl = el('div', 'grenade-cook-fill');
+    this.grenadeCookTrackEl.appendChild(this.grenadeCookFillEl);
+    this.grenadeCookHintEl = el('div', 'grenade-cook-hint');
+    this.grenadeCookEl.append(this.grenadeCookTrackEl, this.grenadeCookHintEl);
+
+    this.flashlightBadgeEl = el('div', 'hud-flashlight hidden', '[T] FLASHLIGHT OFF');
+
     this.damageVignetteEl = el('div', 'damage-vignette');
     this.hitDirLayerEl = el('div', 'hit-dir-layer');
 
@@ -233,7 +247,7 @@ export class Hud {
     const healthTrack = el('div', 'hud-bar');
     this.healthFillEl = el('div', 'hud-bar-fill');
     healthTrack.appendChild(this.healthFillEl);
-    this.healthEl.append(this.healthLabelEl, this.healthValEl, healthTrack);
+    this.healthEl.append(this.flashlightBadgeEl, this.healthLabelEl, this.healthValEl, healthTrack);
 
     // Weapon & ammo — bottom right
     const weaponEl = el('div', 'hud-weapon');
@@ -484,6 +498,7 @@ export class Hud {
       this.crosshairEl,
       this.hitmarkerEl,
       this.meleeChargeTrackEl,
+      this.grenadeCookEl,
       this.hitDirLayerEl,
       this.hudEl,
       this.deathOverlayEl,
@@ -510,6 +525,14 @@ export class Hud {
     for (const [id, b] of this.mapButtons) b.classList.toggle('active', id === mapId);
   }
 
+  setFlashlightState(enabled: boolean, isNight: boolean): void {
+    const keyLabel = formatKeyCode(this.settings.keybinds.flashlight);
+    const show = isNight || enabled;
+    this.flashlightBadgeEl.classList.toggle('hidden', !show);
+    this.flashlightBadgeEl.classList.toggle('on', enabled);
+    this.flashlightBadgeEl.textContent = `[${keyLabel}] FLASHLIGHT ${enabled ? 'ON' : 'OFF'}`;
+  }
+
   setPaused(paused: boolean): void {
     this.paused = paused;
     if (!paused) this.started = true;
@@ -519,6 +542,7 @@ export class Hud {
     this.hudEl.classList.toggle('hidden', !this.started || paused);
     this.crosshairEl.classList.toggle('hidden', paused);
     this.meleeChargeTrackEl.classList.toggle('hidden', paused);
+    this.grenadeCookEl.classList.toggle('hidden', paused);
     if (paused) this.scopeOverlayEl.classList.add('hidden');
     this.nameInput.classList.toggle('hidden', this.inRoom);
     this.refreshScoreboard();
@@ -875,7 +899,9 @@ export class Hud {
       this.ammoMagEl.textContent = String(slot.ammoInMag);
       this.ammoResEl.textContent = '';
       this.ammoMagEl.classList.toggle('low', slot.ammoInMag === 0);
-      this.reloadHintEl.textContent = slot.ammoInMag > 0 ? 'LMB Throw · RMB Lob' : 'Empty';
+      const cancelKey = formatKeyCode(this.settings.keybinds.reload);
+      this.reloadHintEl.textContent =
+        slot.ammoInMag > 0 ? `Hold LMB/RMB Cook · ${cancelKey} Cancel` : 'Empty';
     } else {
       this.ammoRowEl.classList.remove('hidden');
       this.ammoMagEl.textContent = String(slot.ammoInMag);
@@ -900,6 +926,26 @@ export class Hud {
     this.meleeChargeTrackEl.classList.toggle('full', weapon.meleeChargeFrac >= 0.98);
     if (charging) {
       this.meleeChargeFillEl.style.width = `${(weapon.meleeChargeFrac * 100).toFixed(1)}%`;
+    }
+
+    // Held grenade fuse countdown bar + cancel hint under crosshair
+    const holdingGrenade =
+      spec.isGrenade && slot.ammoInMag > 0 && weapon.grenadeThrowTimerSec <= 0 && !this.paused;
+    this.grenadeCookEl.classList.toggle('active', holdingGrenade);
+    this.grenadeCookEl.classList.toggle('cooking', holdingGrenade && weapon.grenadeCooking);
+    if (holdingGrenade) {
+      const cancelKey = formatKeyCode(this.settings.keybinds.reload);
+      if (weapon.grenadeCooking && weapon.grenadeFuseMaxSec > 0) {
+        const frac = Math.max(0, Math.min(1, weapon.grenadeFuseRemainingSec / weapon.grenadeFuseMaxSec));
+        this.grenadeCookTrackEl.classList.remove('hidden');
+        this.grenadeCookFillEl.style.width = `${(frac * 100).toFixed(1)}%`;
+        this.grenadeCookEl.classList.toggle('danger', frac < 0.35);
+        this.grenadeCookHintEl.textContent = `FUSE ${weapon.grenadeFuseRemainingSec.toFixed(1)}s · RELEASE TO THROW · [${cancelKey}] CANCEL`;
+      } else {
+        this.grenadeCookTrackEl.classList.add('hidden');
+        this.grenadeCookEl.classList.remove('danger');
+        this.grenadeCookHintEl.textContent = `HOLD LMB THROW · HOLD RMB UNDERHAND · [${cancelKey}] CANCEL`;
+      }
     }
 
     // Full-screen AWM telescopic scope overlay

@@ -34,6 +34,7 @@ const LOCKED_KEYBOARD_CODES = [
   'KeyF',
   'KeyG',
   'KeyC',
+  'KeyT',
   'KeyV',
   'Space',
   'ControlLeft',
@@ -53,6 +54,7 @@ const LOCKED_KEYBOARD_CODES = [
 export interface InputCallbacks {
   onPointerLockChange: (locked: boolean) => void;
   onToggleDebug: () => void;
+  onToggleFlashlight?: () => void;
   onScoreboard: (held: boolean) => void;
   onUserGesture: () => void;
   onMouseDelta?: (dx: number, dy: number) => void;
@@ -487,6 +489,9 @@ export class InputManager {
       }
       if (e.code === this.settings.keybinds.grenade) {
         this.grenadeQueued = true;
+      }
+      if (e.code === this.settings.keybinds.flashlight) {
+        this.callbacks.onToggleFlashlight?.();
       }
       if (e.code === this.settings.keybinds.slot1) {
         this.pendingSwitch = this.activeLoadout.primary;

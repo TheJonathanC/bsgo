@@ -26,10 +26,12 @@ import {
   createThrownGrenade,
   findMeleeLungeTarget,
   getActiveAdsZoom,
+  getGrenadeFuseSec,
   getLogicalSelectedWeapon,
   getWeaponMoveSpeedScale,
   isSniperScopeActive,
   markMeleeHitResolved,
+  predictGrenadeTrajectory,
   resolveHitscanShot,
   resolveMeleeAttack,
   stepGrenades,
@@ -565,5 +567,89 @@ describe('sim/ weapons, recoil, spread, and hitboxes', () => {
     // Wall-occluded flashbang behind solid wall causes 0 blind
     const blockedFlash = computeFlashBlindSec(-9, 1.4, 38.0, -9, 1.5, 35.8, 0, 0, 1, world);
     expect(blockedFlash).toBe(0);
+  });
+
+  it('supports grenade cooking, R-cancel without ammo loss, overcook detonation in hand, and deterministic bounce trajectory preview', () => {
+    const world = createTacticalArenaMap();
+    const tunables = createDefaultTunables();
+    const rng = new SeededRng(42);
+
+    // 1) Equip frag -> hold LMB to pull pin & cook -> press R to cancel -> ammo stays 1 & returns to primary
+    let w = createInitialWeaponState('ak47');
+    let r = stepWeapon(w, { ...createNeutralInput(1), buttons: InputButton.GRENADE }, {}, 0, 0, true, tunables, rng);
+    w = r.state;
+    expect(w.active).toBe('frag');
+    // Finish equip animation
+    for (let t = 2; t <= 22; t++) {
+      w = stepWeapon(w, createNeutralInput(t), {}, 0, 0, true, tunables, rng).state;
+    }
+    expect(w.equipTimerSec).toBe(0);
+
+    // Pull pin & cook for 0.5s
+    r = stepWeapon(w, { ...createNeutralInput(23), buttons: InputButton.FIRE }, {}, 0, 0, true, tunables, rng);
+    w = r.state;
+    expect(r.events.grenadePinPulled).toBe(true);
+    expect(w.grenadeCooking).toBe(true);
+    for (let t = 24; t <= 55; t++) {
+      w = stepWeapon(w, { ...createNeutralInput(t), buttons: InputButton.FIRE }, {}, 0, 0, true, tunables, rng).state;
+    }
+    expect(w.grenadeFuseRemainingSec).toBeLessThan(getGrenadeFuseSec('frag') - 0.4);
+
+    // Cancel with R -> returns to AK-47 with frag still available!
+    r = stepWeapon(
+      w,
+      { ...createNeutralInput(56), buttons: InputButton.FIRE | InputButton.RELOAD },
+      {},
+      0,
+      0,
+      true,
+      tunables,
+      rng,
+    );
+    w = r.state;
+    expect(r.events.grenadeCancelled).toBe(true);
+    expect(w.active).toBe('ak47');
+    expect(w.slots.frag.ammoInMag).toBe(1);
+
+    // 2) Re-equip frag, cook for ~1.0s, release LMB -> throws with shorter remaining fuse
+    w = stepWeapon(w, { ...createNeutralInput(57), buttons: InputButton.GRENADE }, {}, 0, 0, true, tunables, rng).state;
+    for (let t = 58; t <= 80; t++) {
+      w = stepWeapon(w, createNeutralInput(t), {}, 0, 0, true, tunables, rng).state;
+    }
+    for (let t = 81; t <= 145; t++) {
+      w = stepWeapon(w, { ...createNeutralInput(t), buttons: InputButton.FIRE }, {}, 0, 0, true, tunables, rng).state;
+    }
+    let thrownEvent = null;
+    for (let t = 146; t <= 170; t++) {
+      r = stepWeapon(w, createNeutralInput(t), {}, 0, 0, true, tunables, rng);
+      w = r.state;
+      if (r.events.grenadeThrown) thrownEvent = r.events.grenadeThrown;
+    }
+    expect(thrownEvent).not.toBeNull();
+    expect(thrownEvent!.overcookedInHand).toBeUndefined();
+    expect(thrownEvent!.remainingFuseSec).toBeLessThan(1.7);
+    expect(thrownEvent!.remainingFuseSec).toBeGreaterThan(0.8);
+    expect(w.slots.frag.ammoInMag).toBe(0);
+
+    // 3) Overcook grenade in hand until fuse hits 0 -> explodes immediately in hand!
+    let w2 = createInitialWeaponState('frag');
+    let overcooked = null;
+    for (let t = 1; t <= TICK_RATE * 3; t++) {
+      r = stepWeapon(w2, { ...createNeutralInput(t), buttons: InputButton.FIRE }, {}, 0, 0, true, tunables, rng);
+      w2 = r.state;
+      if (r.events.grenadeThrown) {
+        overcooked = r.events.grenadeThrown;
+        break;
+      }
+    }
+    expect(overcooked).not.toBeNull();
+    expect(overcooked!.overcookedInHand).toBe(true);
+    expect(overcooked!.remainingFuseSec).toBe(0);
+
+    // 4) Trajectory predictor accurately computes arc + bounce + landing spot
+    const preview = predictGrenadeTrajectory('frag', 0, 1.5, 16, 0, 0.15, -1, 0, 0, false, world);
+    expect(preview.points.length).toBeGreaterThan(10);
+    expect(preview.bounces.length).toBeGreaterThanOrEqual(1);
+    expect(Number.isFinite(preview.endPoint.x)).toBe(true);
   });
 });

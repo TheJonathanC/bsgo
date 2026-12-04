@@ -227,6 +227,22 @@ export class SoundEngine {
     }
   }
 
+  playGrenadePinPull(): void {
+    // Crisp metallic ring-pull + spoon release click
+    this.playBuffer(this.dryFireBuf, 0.52, 1.48, 1.56);
+    this.playBuffer(this.grenadeBounceBuf, 0.28, 1.85, 1.95, 0.045);
+  }
+
+  playGrenadeCancel(): void {
+    // Soft re-pin click
+    this.playBuffer(this.dryFireBuf, 0.4, 0.92, 0.98);
+  }
+
+  playFlashlightToggle(): void {
+    // Tactile tail-cap switch click
+    this.playBuffer(this.dryFireBuf, 0.44, 1.28, 1.34);
+  }
+
   playGrenadeThrow(): void {
     this.playBuffer(this.meleeSwingBuf, 0.52, 1.15, 1.28);
   }

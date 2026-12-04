@@ -7,6 +7,8 @@ import {
   BeanDummy,
   CameraPose,
   Collider,
+  GrenadeKind,
+  GrenadeTrajectoryPreview,
   HillZone,
   PickupRuntimeState,
   SurfaceType,
@@ -744,6 +746,32 @@ export class SceneRenderer {
   private hillGroup: THREE.Group | null = null;
   private hillRingMat: THREE.MeshBasicMaterial | null = null;
   private hillBeamMat: THREE.MeshBasicMaterial | null = null;
+
+  // Tactical weapon-mounted flashlight (auto-enabled at Night, toggleable anytime with T)
+  private readonly flashlightSpot: THREE.SpotLight;
+  private readonly flashlightTarget = new THREE.Object3D();
+  private readonly flashlightFill: THREE.PointLight;
+  private flashlightEnabled = false;
+  private currentTimeOfDay: TimeOfDayId = 'noon';
+  private readonly camFwdScratch = new THREE.Vector3();
+  private readonly camRightScratch = new THREE.Vector3();
+  private readonly camUpScratch = new THREE.Vector3();
+
+  // Translucent 3D grenade trajectory arc, bounce markers, and drop/detonation ring
+  private readonly trajGroup = new THREE.Group();
+  private readonly trajLine: THREE.Line;
+  private readonly trajLineGeo: THREE.BufferGeometry;
+  private readonly trajLineMat: THREE.LineBasicMaterial;
+  private readonly trajPositions = new Float32Array(256 * 3);
+  private readonly trajBounceMarkers: THREE.Mesh[] = [];
+  private readonly trajBounceMat: THREE.MeshBasicMaterial;
+  private readonly trajEndRing: THREE.Mesh;
+  private readonly trajEndRingMat: THREE.MeshBasicMaterial;
+  private readonly trajEndCore: THREE.Mesh;
+  private readonly trajEndCoreMat: THREE.MeshBasicMaterial;
+  private readonly trajBlastRing: THREE.Mesh;
+  private readonly trajBlastRingMat: THREE.MeshBasicMaterial;
+
   private currentWorldBounds = { minX: -70, maxX: 70, minZ: -55, maxZ: 55 };
   private dummiesVisible = true;
   private horizontalFovDeg = 112;
@@ -788,6 +816,71 @@ export class SceneRenderer {
     this.sunLight.shadow.bias = -0.0006;
     this.scene.add(this.sunLight);
 
+    // Tactical flashlight beam + close-quarters bounce fill
+    this.flashlightSpot = new THREE.SpotLight(0xfff4df, 0, 58, Math.PI / 5.2, 0.44, 1.2);
+    this.flashlightSpot.target = this.flashlightTarget;
+    this.flashlightFill = new THREE.PointLight(0xffeed4, 0, 9.5, 1.7);
+    this.scene.add(this.flashlightSpot, this.flashlightTarget, this.flashlightFill);
+
+    // Translucent grenade trajectory arc, bounce nodes, and landing/detonation ring
+    this.trajLineGeo = new THREE.BufferGeometry();
+    this.trajLineGeo.setAttribute('position', new THREE.BufferAttribute(this.trajPositions, 3));
+    this.trajLineMat = new THREE.LineBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+    });
+    this.trajLine = new THREE.Line(this.trajLineGeo, this.trajLineMat);
+    this.trajLine.frustumCulled = false;
+    this.trajGroup.add(this.trajLine);
+
+    this.trajBounceMat = new THREE.MeshBasicMaterial({
+      color: 0xfde68a,
+      transparent: true,
+      opacity: 0.58,
+      depthWrite: false,
+    });
+    const bounceGeo = new THREE.OctahedronGeometry(0.11, 0);
+    for (let i = 0; i < 6; i++) {
+      const m = new THREE.Mesh(bounceGeo, this.trajBounceMat);
+      m.visible = false;
+      this.trajBounceMarkers.push(m);
+      this.trajGroup.add(m);
+    }
+
+    this.trajEndRingMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.55,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.trajEndRing = new THREE.Mesh(new THREE.RingGeometry(0.26, 0.36, 28), this.trajEndRingMat);
+    this.trajEndRing.rotation.x = -Math.PI / 2;
+
+    this.trajEndCoreMat = new THREE.MeshBasicMaterial({
+      color: 0xfef3c7,
+      transparent: true,
+      opacity: 0.7,
+      depthWrite: false,
+    });
+    this.trajEndCore = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10), this.trajEndCoreMat);
+
+    this.trajBlastRingMat = new THREE.MeshBasicMaterial({
+      color: 0xf97316,
+      transparent: true,
+      opacity: 0.2,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.trajBlastRing = new THREE.Mesh(new THREE.RingGeometry(2.75, 2.95, 44), this.trajBlastRingMat);
+    this.trajBlastRing.rotation.x = -Math.PI / 2;
+
+    this.trajGroup.add(this.trajEndRing, this.trajEndCore, this.trajBlastRing);
+    this.trajGroup.visible = false;
+    this.scene.add(this.trajGroup);
+
     const surfaces: SurfaceType[] = ['concrete', 'metal', 'wood', 'gravel', 'grass'];
     for (const s of surfaces) {
       this.textures.set(s, createSurfaceTexture(s));
@@ -802,6 +895,7 @@ export class SceneRenderer {
   }
 
   applyTimeOfDay(tod: TimeOfDayId): void {
+    this.currentTimeOfDay = tod;
     const p = TIME_OF_DAY_PRESETS[tod] ?? TIME_OF_DAY_PRESETS.noon;
     (this.skyMat.uniforms.topColor!.value as THREE.Color).setHex(p.topColor);
     (this.skyMat.uniforms.horizonColor!.value as THREE.Color).setHex(p.horizonColor);
@@ -819,6 +913,95 @@ export class SceneRenderer {
 
     this.scene.fog = new THREE.FogExp2(p.fogColor, p.fogDensity);
     this.renderer.toneMappingExposure = p.exposure;
+
+    // Auto-enable tactical flashlight in Night maps, off by default during daytime
+    this.flashlightEnabled = tod === 'night';
+  }
+
+  setFlashlightEnabled(on: boolean): void {
+    this.flashlightEnabled = on;
+  }
+
+  isFlashlightEnabled(): boolean {
+    return this.flashlightEnabled;
+  }
+
+  toggleFlashlight(): boolean {
+    this.flashlightEnabled = !this.flashlightEnabled;
+    return this.flashlightEnabled;
+  }
+
+  /**
+   * Renders the faint translucent predicted trajectory arc, wall/floor bounce nodes,
+   * and landing/detonation ring while the player holds or cooks a grenade.
+   */
+  syncGrenadeTrajectory(
+    preview: GrenadeTrajectoryPreview | null,
+    kind: GrenadeKind,
+    cooking: boolean,
+    fuseFracRemaining: number,
+  ): void {
+    if (!preview || preview.points.length < 2) {
+      this.trajGroup.visible = false;
+      return;
+    }
+
+    this.trajGroup.visible = true;
+    const maxPts = Math.min(256, preview.points.length);
+    for (let i = 0; i < maxPts; i++) {
+      const pt = preview.points[i]!;
+      this.trajPositions[i * 3] = pt.x;
+      this.trajPositions[i * 3 + 1] = pt.y;
+      this.trajPositions[i * 3 + 2] = pt.z;
+    }
+    this.trajLineGeo.setDrawRange(0, maxPts);
+    (this.trajLineGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+
+    const danger = cooking && fuseFracRemaining < 0.35;
+    const pulse = danger ? 0.55 + 0.45 * Math.sin(performance.now() * 0.025) : 1;
+    const baseHex = danger
+      ? 0xef4444
+      : kind === 'frag'
+        ? 0xfbbf24
+        : kind === 'flash'
+          ? 0xbae6fd
+          : 0xcbd5e1;
+
+    this.trajLineMat.color.setHex(baseHex);
+    this.trajLineMat.opacity = cooking ? 0.48 + 0.24 * pulse : 0.38;
+
+    this.trajBounceMat.color.setHex(danger ? 0xfca5a5 : baseHex);
+    this.trajBounceMat.opacity = cooking ? 0.62 : 0.44;
+    for (let i = 0; i < this.trajBounceMarkers.length; i++) {
+      const marker = this.trajBounceMarkers[i]!;
+      const b = preview.bounces[i];
+      if (b) {
+        marker.visible = true;
+        marker.position.set(b.x, b.y, b.z);
+        marker.rotation.y = performance.now() * 0.002 + i;
+      } else {
+        marker.visible = false;
+      }
+    }
+
+    const end = preview.endPoint;
+    this.trajEndCore.position.set(end.x, end.y, end.z);
+    this.trajEndCoreMat.color.setHex(danger ? 0xfca5a5 : baseHex);
+    this.trajEndCoreMat.opacity = cooking ? 0.72 * pulse : 0.48;
+
+    this.trajEndRing.position.set(end.x, end.y + 0.03, end.z);
+    this.trajEndRingMat.color.setHex(baseHex);
+    this.trajEndRingMat.opacity = cooking ? 0.6 * pulse : 0.42;
+    const ringScale = cooking ? 0.9 + 0.25 * pulse : 1.0;
+    this.trajEndRing.scale.setScalar(ringScale);
+
+    // Show faint lethal-radius preview ring for frag grenades
+    this.trajBlastRing.visible = kind === 'frag';
+    if (kind === 'frag') {
+      this.trajBlastRing.position.set(end.x, Math.max(0.03, end.y), end.z);
+      this.trajBlastRingMat.color.setHex(danger ? 0xef4444 : 0xf97316);
+      this.trajBlastRingMat.opacity = cooking ? 0.22 * pulse : 0.13;
+    }
   }
 
   loadWorld(world: World, dummies: readonly BeanDummy[]): void {
@@ -1498,6 +1681,9 @@ export class SceneRenderer {
     const camZ = cz + Math.sin(angle) * radius;
     const camY = 17 + Math.sin(timeSec * 0.25) * 2.5;
 
+    this.flashlightSpot.intensity = 0;
+    this.flashlightFill.intensity = 0;
+    this.trajGroup.visible = false;
     this.camera.position.set(camX, camY, camZ);
     this.camera.lookAt(cx, 1.8, cz);
     this.camera.updateMatrixWorld();
@@ -1522,6 +1708,32 @@ export class SceneRenderer {
     this.camera.position.set(pose.x, pose.y, pose.z);
     this.camera.rotation.set(pose.pitch, pose.yaw, pose.roll, 'YXZ');
     this.camera.updateMatrixWorld();
+
+    if (this.flashlightEnabled) {
+      this.camera.matrixWorld.extractBasis(this.camRightScratch, this.camUpScratch, this.camFwdScratch);
+      this.camFwdScratch.negate(); // Three.js camera looks down -Z
+      this.flashlightSpot.position
+        .copy(this.camera.position)
+        .addScaledVector(this.camRightScratch, 0.14)
+        .addScaledVector(this.camUpScratch, -0.09)
+        .addScaledVector(this.camFwdScratch, 0.16);
+      this.flashlightTarget.position
+        .copy(this.camera.position)
+        .addScaledVector(this.camFwdScratch, 26);
+      this.flashlightTarget.updateMatrixWorld();
+
+      this.flashlightFill.position
+        .copy(this.camera.position)
+        .addScaledVector(this.camFwdScratch, 1.2);
+
+      const isNight = this.currentTimeOfDay === 'night';
+      this.flashlightSpot.intensity = isNight ? 72 : 24;
+      this.flashlightFill.intensity = isNight ? 2.6 : 0.7;
+    } else {
+      this.flashlightSpot.intensity = 0;
+      this.flashlightFill.intensity = 0;
+    }
+
     this.renderer.render(this.scene, this.camera);
     return {
       drawCalls: this.renderer.info.render.calls,
