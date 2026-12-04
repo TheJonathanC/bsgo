@@ -26,6 +26,23 @@ interface ImpactParticle {
   gravity: number;
   age: number;
   duration: number;
+  baseOpacity?: number;
+  growRate?: number;
+}
+
+interface ExplosionFlashLight {
+  light: THREE.PointLight;
+  age: number;
+  duration: number;
+  maxIntensity: number;
+}
+
+interface ShockwaveRing {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  age: number;
+  duration: number;
+  maxRadius: number;
 }
 
 const MAX_CASINGS = 64;
@@ -64,12 +81,50 @@ function createBulletHoleTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function createScorchCraterTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  const cx = size / 2;
+  const cy = size / 2;
+
+  ctx.clearRect(0, 0, size, size);
+  const g = ctx.createRadialGradient(cx, cy, 6, cx, cy, 60);
+  g.addColorStop(0, 'rgba(8, 8, 10, 0.94)');
+  g.addColorStop(0.32, 'rgba(18, 15, 13, 0.82)');
+  g.addColorStop(0.65, 'rgba(32, 26, 22, 0.42)');
+  g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 60, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Radial blast rays
+  ctx.strokeStyle = 'rgba(10, 10, 12, 0.55)';
+  ctx.lineWidth = 3;
+  for (let i = 0; i < 14; i++) {
+    const a = (i / 14) * Math.PI * 2 + (i % 3) * 0.14;
+    const len = 36 + (i % 4) * 7;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * 8, cy + Math.sin(a) * 8);
+    ctx.lineTo(cx + Math.cos(a) * len, cy + Math.sin(a) * len);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 /**
  * Pooled weapon VFX:
  * - Instanced brass shell casings (max 64) with bounce physics
  * - Bullet-hole decals (max 256, FIFO ring buffer)
  * - Every-3rd-bullet rifle tracers (60 ms fade)
  * - Surface-matched impact sparks/dust/splinters & barrel smoke wisps
+ * - Heavy M67 Frag Grenade explosions (dynamic blast light, shockwave ring, fireball, rising smoke, shrapnel & scorch crater)
  */
 export class EffectsManager {
   private readonly scene: THREE.Scene;
@@ -80,19 +135,33 @@ export class EffectsManager {
   private casingCursor = 0;
   private readonly dummyObj = new THREE.Object3D();
 
-  // Pooled bullet-hole decals (up to 256, oldest recycled first)
+  // Pooled bullet-hole & scorch decals (up to 256, oldest recycled first)
   private readonly decalGeo: THREE.PlaneGeometry;
   private readonly decalMat: THREE.MeshBasicMaterial;
+  private readonly scorchGeo = new THREE.PlaneGeometry(4.4, 4.4);
+  private readonly scorchMat: THREE.MeshBasicMaterial;
   private readonly decals: THREE.Mesh[] = [];
   private decalCursor = 0;
 
-  // Active transient tracers & particles
+  // Active transient tracers, particles, dynamic blast lights & shockwave rings
   private readonly tracers: Tracer[] = [];
   private readonly particles: ImpactParticle[] = [];
+  private readonly blastLights: ExplosionFlashLight[] = [];
+  private readonly shockwaves: ShockwaveRing[] = [];
   private readonly particleGeo = new THREE.BoxGeometry(0.025, 0.025, 0.025);
   private readonly smokeGeo = new THREE.SphereGeometry(0.032, 6, 6);
+  private readonly blastSphereGeo = new THREE.IcosahedronGeometry(0.5, 2);
+  private readonly shockRingGeo = new THREE.RingGeometry(0.76, 1.0, 36);
 
   constructor(scene: THREE.Scene) {
+    this.scorchMat = new THREE.MeshBasicMaterial({
+      map: createScorchCraterTexture(),
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
     this.scene = scene;
 
     // Instanced brass casings
@@ -323,97 +392,206 @@ export class EffectsManager {
   }
 
   /**
-   * Dramatic M67 Frag Grenade explosion: fiery core flash, scorching debris chunks, and rising dark blast smoke.
+   * Massive M67 Frag Grenade explosion:
+   * - Dynamic orange-amber blast PointLight illuminating nearby walls/floors
+   * - Rapidly expanding ground shockwave ring (0.4m -> 8.2m)
+   * - Blinding white-yellow core + multi-layer fiery orange/red blast plume
+   * - Thick billowing dark charcoal smoke column rising 5–7 m high
+   * - 36 high-velocity glowing shrapnel sparks & flying debris chunks
+   * - Ground charred scorch crater decal
    */
   spawnExplosion(pos: THREE.Vector3): void {
-    // Fiery expanding blast flash
-    const flashMat = new THREE.MeshBasicMaterial({
-      color: 0xffa43b,
-      transparent: true,
-      opacity: 0.95,
-      depthWrite: false,
-    });
-    const flashMesh = new THREE.Mesh(this.smokeGeo, flashMat);
-    flashMesh.position.copy(pos).add(new THREE.Vector3(0, 0.25, 0));
-    flashMesh.scale.setScalar(18);
-    this.scene.add(flashMesh);
-    this.particles.push({
-      mesh: flashMesh,
-      mat: flashMat,
-      vel: new THREE.Vector3(0, 1.4, 0),
-      gravity: -4.0,
+    // 1. Dynamic blast flash PointLight
+    const blastLight = new THREE.PointLight(0xff8c2a, 28, 22, 1.5);
+    blastLight.position.set(pos.x, pos.y + 0.9, pos.z);
+    this.scene.add(blastLight);
+    this.blastLights.push({
+      light: blastLight,
       age: 0,
-      duration: 0.28,
+      duration: 0.36,
+      maxIntensity: 28,
     });
 
-    // Dark billowing blast smoke puffs
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2 + Math.random() * 0.4;
+    // 2. Permanent charred scorch crater decal near the ground
+    const crater = new THREE.Mesh(this.scorchGeo, this.scorchMat);
+    crater.position.set(pos.x, Math.max(0.02, pos.y + 0.02), pos.z);
+    crater.rotation.x = -Math.PI / 2;
+    crater.rotation.z = Math.random() * Math.PI * 2;
+    if (this.decals.length < MAX_DECALS) {
+      this.scene.add(crater);
+      this.decals.push(crater);
+    } else {
+      const old = this.decals[this.decalCursor]!;
+      this.scene.remove(old);
+      this.scene.add(crater);
+      this.decals[this.decalCursor] = crater;
+      this.decalCursor = (this.decalCursor + 1) % MAX_DECALS;
+    }
+
+    // 3. Rapidly expanding ground shockwave ring
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xffd79a,
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ringMesh = new THREE.Mesh(this.shockRingGeo, ringMat);
+    ringMesh.rotation.x = -Math.PI / 2;
+    ringMesh.position.set(pos.x, Math.max(0.08, pos.y + 0.12), pos.z);
+    ringMesh.scale.setScalar(0.4);
+    this.scene.add(ringMesh);
+    this.shockwaves.push({
+      mesh: ringMesh,
+      mat: ringMat,
+      age: 0,
+      duration: 0.34,
+      maxRadius: 8.2,
+    });
+
+    // 4. Blinding white-hot center fireball core (expands to ~3.4 m diameter)
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: 0xfff6cf,
+      transparent: true,
+      opacity: 1.0,
+      depthWrite: false,
+    });
+    const coreMesh = new THREE.Mesh(this.blastSphereGeo, coreMat);
+    coreMesh.position.set(pos.x, pos.y + 0.65, pos.z);
+    coreMesh.scale.setScalar(1.3);
+    this.scene.add(coreMesh);
+    this.particles.push({
+      mesh: coreMesh,
+      mat: coreMat,
+      vel: new THREE.Vector3(0, 2.2, 0),
+      gravity: -2.0,
+      age: 0,
+      duration: 0.24,
+      baseOpacity: 1.0,
+      growRate: 9.5,
+    });
+
+    // 5. Billowing orange-crimson flame puffs (radius 1.4-2.8 m)
+    const fireColors = [0xffae2b, 0xff6b1a, 0xe83b18, 0xffcc4d];
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2 + Math.random() * 0.45;
+      const rOff = 0.25 + Math.random() * 0.7;
       const mat = new THREE.MeshBasicMaterial({
-        color: i % 2 === 0 ? 0x2a2d33 : 0x454952,
+        color: fireColors[i % fireColors.length]!,
         transparent: true,
-        opacity: 0.65,
+        opacity: 0.94,
         depthWrite: false,
       });
-      const mesh = new THREE.Mesh(this.smokeGeo, mat);
-      mesh.position.copy(pos).add(new THREE.Vector3(Math.cos(a) * 0.4, 0.35, Math.sin(a) * 0.4));
-      mesh.scale.setScalar(12 + Math.random() * 8);
+      const mesh = new THREE.Mesh(this.blastSphereGeo, mat);
+      mesh.position.set(pos.x + Math.cos(a) * rOff, pos.y + 0.45 + Math.random() * 0.55, pos.z + Math.sin(a) * rOff);
+      mesh.scale.setScalar(1.0 + Math.random() * 0.75);
       this.scene.add(mesh);
       this.particles.push({
         mesh,
         mat,
-        vel: new THREE.Vector3(Math.cos(a) * (1.8 + Math.random() * 1.4), 2.2 + Math.random() * 2.0, Math.sin(a) * (1.8 + Math.random() * 1.4)),
-        gravity: -0.8,
+        vel: new THREE.Vector3(
+          Math.cos(a) * (2.6 + Math.random() * 3.0),
+          2.8 + Math.random() * 3.6,
+          Math.sin(a) * (2.6 + Math.random() * 3.0),
+        ),
+        gravity: -1.4,
         age: 0,
-        duration: 1.05 + Math.random() * 0.35,
+        duration: 0.42 + Math.random() * 0.22,
+        baseOpacity: 0.95,
+        growRate: 4.2,
       });
     }
 
-    // Hot shrapnel sparks & flying debris
-    for (let i = 0; i < 18; i++) {
+    // 6. Thick billowing dark charcoal blast smoke plume (rises 5-7 m high, hangs ~1.8 s)
+    for (let i = 0; i < 14; i++) {
+      const a = (i / 14) * Math.PI * 2 + Math.random() * 0.4;
+      const rOff = 0.35 + Math.random() * 1.1;
+      const shade = i % 3 === 0 ? 0x1c1e24 : i % 3 === 1 ? 0x2c3038 : 0x3f444f;
       const mat = new THREE.MeshBasicMaterial({
-        color: i < 10 ? 0xffd166 : 0x3f434a,
+        color: shade,
         transparent: true,
-        opacity: 0.95,
+        opacity: 0.84,
+        depthWrite: false,
       });
-      const mesh = new THREE.Mesh(this.particleGeo, mat);
-      mesh.position.copy(pos).add(new THREE.Vector3(0, 0.2, 0));
-      mesh.scale.setScalar(1.6 + Math.random() * 1.4);
+      const mesh = new THREE.Mesh(this.blastSphereGeo, mat);
+      mesh.position.set(pos.x + Math.cos(a) * rOff, pos.y + 0.55 + Math.random() * 0.9, pos.z + Math.sin(a) * rOff);
+      mesh.scale.setScalar(1.15 + Math.random() * 0.95);
       this.scene.add(mesh);
-      const a = Math.random() * Math.PI * 2;
-      const spd = 4.5 + Math.random() * 9.0;
       this.particles.push({
         mesh,
         mat,
-        vel: new THREE.Vector3(Math.cos(a) * spd, 3.5 + Math.random() * 6.5, Math.sin(a) * spd),
-        gravity: 16.0,
+        vel: new THREE.Vector3(
+          Math.cos(a) * (1.8 + Math.random() * 2.2),
+          2.6 + Math.random() * 3.4,
+          Math.sin(a) * (1.8 + Math.random() * 2.2),
+        ),
+        gravity: -0.75,
         age: 0,
-        duration: 0.48 + Math.random() * 0.32,
+        duration: 1.45 + Math.random() * 0.65,
+        baseOpacity: 0.84,
+        growRate: 1.85,
+      });
+    }
+
+    // 7. High-velocity scorching shrapnel sparks & flying charred debris chunks
+    for (let i = 0; i < 36; i++) {
+      const isSpark = i < 22;
+      const mat = new THREE.MeshBasicMaterial({
+        color: isSpark ? (i % 2 === 0 ? 0xffe066 : 0xff7b29) : 0x262930,
+        transparent: true,
+        opacity: 1.0,
+      });
+      const mesh = new THREE.Mesh(this.particleGeo, mat);
+      mesh.position.set(pos.x, pos.y + 0.35, pos.z);
+      mesh.scale.setScalar(isSpark ? 1.8 + Math.random() * 1.6 : 2.6 + Math.random() * 2.4);
+      this.scene.add(mesh);
+      const a = Math.random() * Math.PI * 2;
+      const spd = 6.0 + Math.random() * 13.5;
+      this.particles.push({
+        mesh,
+        mat,
+        vel: new THREE.Vector3(Math.cos(a) * spd, 4.2 + Math.random() * 8.5, Math.sin(a) * spd),
+        gravity: 16.5,
+        age: 0,
+        duration: 0.55 + Math.random() * 0.45,
+        baseOpacity: 1.0,
       });
     }
   }
 
   /**
-   * Bright M84 Flashbang detonation pop burst.
+   * Bright M84 Flashbang detonation pop burst + dynamic white flash light.
    */
   spawnFlashPop(pos: THREE.Vector3): void {
+    const flashLight = new THREE.PointLight(0xffffff, 26, 20, 1.4);
+    flashLight.position.set(pos.x, pos.y + 0.6, pos.z);
+    this.scene.add(flashLight);
+    this.blastLights.push({
+      light: flashLight,
+      age: 0,
+      duration: 0.2,
+      maxIntensity: 26,
+    });
+
     const mat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
       opacity: 1.0,
       depthWrite: false,
     });
-    const mesh = new THREE.Mesh(this.smokeGeo, mat);
-    mesh.position.copy(pos).add(new THREE.Vector3(0, 0.2, 0));
-    mesh.scale.setScalar(22);
+    const mesh = new THREE.Mesh(this.blastSphereGeo, mat);
+    mesh.position.copy(pos).add(new THREE.Vector3(0, 0.3, 0));
+    mesh.scale.setScalar(1.4);
     this.scene.add(mesh);
     this.particles.push({
       mesh,
       mat,
-      vel: new THREE.Vector3(0, 0.2, 0),
-      gravity: -2.0,
+      vel: new THREE.Vector3(0, 0.3, 0),
+      gravity: 0,
       age: 0,
       duration: 0.22,
+      baseOpacity: 1.0,
+      growRate: 8.0,
     });
   }
 
@@ -483,7 +661,36 @@ export class EffectsManager {
       }
     }
 
-    // 3. Impact particles & barrel smoke
+    // 3. Dynamic explosion blast lights
+    for (let i = this.blastLights.length - 1; i >= 0; i--) {
+      const bl = this.blastLights[i]!;
+      bl.age += safeDt;
+      if (bl.age >= bl.duration) {
+        this.scene.remove(bl.light);
+        this.blastLights.splice(i, 1);
+      } else {
+        const life = 1 - bl.age / bl.duration;
+        bl.light.intensity = bl.maxIntensity * life * life;
+      }
+    }
+
+    // 4. Expanding ground shockwave rings
+    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+      const sw = this.shockwaves[i]!;
+      sw.age += safeDt;
+      if (sw.age >= sw.duration) {
+        this.scene.remove(sw.mesh);
+        sw.mat.dispose();
+        this.shockwaves.splice(i, 1);
+      } else {
+        const prog = sw.age / sw.duration;
+        const eased = 1 - (1 - prog) * (1 - prog);
+        sw.mesh.scale.setScalar(0.4 + eased * sw.maxRadius);
+        sw.mat.opacity = 0.88 * (1 - prog);
+      }
+    }
+
+    // 5. Impact particles, barrel smoke, fireballs & blast smoke plumes
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i]!;
       p.age += safeDt;
@@ -495,8 +702,11 @@ export class EffectsManager {
         p.vel.y -= p.gravity * safeDt;
         p.mesh.position.addScaledVector(p.vel, safeDt);
         const life = 1 - p.age / p.duration;
-        p.mat.opacity = p.gravity < 0 ? 0.28 * life : 0.95 * life;
-        if (p.gravity < 0) {
+        const baseOp = p.baseOpacity ?? (p.gravity < 0 ? 0.28 : 0.95);
+        p.mat.opacity = baseOp * life;
+        if (p.growRate) {
+          p.mesh.scale.addScalar(safeDt * p.growRate);
+        } else if (p.gravity < 0) {
           p.mesh.scale.addScalar(safeDt * 1.4);
         }
       }

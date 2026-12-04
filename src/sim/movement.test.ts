@@ -398,4 +398,36 @@ describe('sim/ deterministic 64 Hz movement & collision', () => {
     expect(bStairs.y).toBeCloseTo(3.6, 1);
     expect(bStairs.grounded).toBe(true);
   });
+
+  it('maintains ground contact and stops cleanly without sliding when grazing walls or standing on ledge rims', () => {
+    const world = createTestBoxMap();
+    const tunables = createDefaultTunables();
+
+    // 1) Run directly alongside Peek Wall 1 (x = [-22.0, -21.2], z = [0, 4.2]), brushing its +X face while strafing slightly into it
+    let wallRun = { ...createInitialPlayerState(world), x: -20.84, y: 0, z: 3.8, yaw: 0 };
+    for (let i = 1; i <= 30; i++) {
+      wallRun = stepPlayer(
+        wallRun,
+        makeInput(i, { moveForward: 1, moveRight: -1, yawQ: quantizeYaw(0) }),
+        world,
+        tunables,
+      );
+      expect(wallRun.grounded).toBe(true);
+    }
+    // Release movement keys: must stay grounded and come to a crisp stop within 25 ticks (no ice-sliding)
+    for (let i = 31; i <= 55; i++) {
+      wallRun = stepPlayer(wallRun, makeInput(i, { yawQ: quantizeYaw(0) }), world, tunables);
+      expect(wallRun.grounded).toBe(true);
+    }
+    expect(len2(wallRun.vx, wallRun.vz)).toBeLessThan(0.05);
+
+    // 2) Stand near the top edge of a tactical crate on Tactical Arena with zero input -> zero involuntary lateral drift
+    const tactical = createTacticalArenaMap();
+    const red0 = tactical.redSpawns[0]!;
+    let idle = { ...createInitialPlayerState(tactical), x: red0.x, y: red0.y, z: red0.z, yaw: red0.yaw };
+    idle = runTicks(idle, 60, tactical, tunables, () => ({ yawQ: quantizeYaw(red0.yaw) }));
+    expect(idle.grounded).toBe(true);
+    expect(Math.hypot(idle.x - red0.x, idle.z - red0.z)).toBeLessThan(0.01);
+  });
 });
+

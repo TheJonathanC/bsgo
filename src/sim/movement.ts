@@ -2,6 +2,7 @@ import {
   depenetrateCapsule,
   hasCapsuleClearance,
   sweepCapsule,
+  sweepGround,
   traceLeanClearance,
 } from './collision';
 import { InputButton, PlayerInput, TICK_DT, dequantizePitch, dequantizeYaw } from './input';
@@ -650,18 +651,17 @@ export function stepPlayer(
         world,
       );
 
-      // Trace back down to land on top of the step
+      // Trace back down to land on top of the step (walkable-only so adjacent wall grazes never block step landing)
       const downMax = upDist + 0.05;
-      const downSweep = sweepCapsule(
+      const downSweep = sweepGround(
         stepped.x,
         stepped.y,
         stepped.z,
-        0,
-        -downMax,
-        0,
+        downMax,
         height,
         radius,
         skinWidth,
+        minGroundNormalY,
         world,
       );
 
@@ -735,9 +735,19 @@ export function stepPlayer(
   if (jumpedThisTick) {
     grounded = false;
   } else if (wasGrounded) {
-    // Snap down onto stairs/ramps up to stepHeight + 0.04 m
+    // Snap down onto stairs/ramps up to stepHeight + 0.04 m (walkable-only so wall grazes never drop friction)
     const snapDist = tunables.stepHeight + 0.04;
-    const downSweep = sweepCapsule(x, y, z, 0, -snapDist, 0, height, radius, skinWidth, world);
+    const downSweep = sweepGround(
+      x,
+      y,
+      z,
+      snapDist,
+      height,
+      radius,
+      skinWidth,
+      minGroundNormalY,
+      world,
+    );
     if (downSweep.hit && downSweep.supportNy >= minGroundNormalY) {
       y = y - downSweep.fraction * snapDist;
       grounded = true;
@@ -760,7 +770,17 @@ export function stepPlayer(
     // Was airborne: check if we touched walkable ground while descending (or at apex)
     if (vy <= 0.1) {
       const probeDist = 0.04;
-      const downSweep = sweepCapsule(x, y, z, 0, -probeDist, 0, height, radius, skinWidth, world);
+      const downSweep = sweepGround(
+        x,
+        y,
+        z,
+        probeDist,
+        height,
+        radius,
+        skinWidth,
+        minGroundNormalY,
+        world,
+      );
       if (downSweep.hit && downSweep.supportNy >= minGroundNormalY) {
         y -= downSweep.fraction * probeDist;
         grounded = true;

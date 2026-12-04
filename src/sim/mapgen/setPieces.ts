@@ -269,7 +269,7 @@ export function buildSetPiece(
     const faceYaw = options?.faceYawWorld ?? (isRed ? 0 : Math.PI);
 
     // Subtle colored courtyard concrete pad
-    c.aabb(-14.5, 0, -14.5, 14.5, 0.02, 14.5, 'concrete', floorCol);
+    c.aabb(-14.5, -0.04, -14.5, 14.5, 0.002, 14.5, 'concrete', floorCol, 'floor');
     c.marker(0, 4.2, 0, isRed ? 'RED SPAWN' : 'BLUE SPAWN', 'Secure staging compound');
 
     // Four staggered L-shaped anti-spawn-kill cover baffles around the perimeter (leaves all 4 portals 100% open!)
@@ -302,7 +302,7 @@ export function buildSetPiece(
 
   if (kind === 'central_plaza') {
     // Grand Mid Hub: elevated central overpass bridge + dual smooth staircases + colonnade + monument cover
-    c.aabb(-15, 0, -15, 15, 0.02, 15, 'concrete', PAL.floorSand);
+    c.aabb(-15, -0.04, -15, 15, 0.002, 15, 'concrete', PAL.floorSand);
     c.marker(0, 5.2, 0, options?.cellLabel ?? 'CENTRAL PLAZA', 'Elevated overpass & crossroads');
 
     // Elevated bridge spanning E-W at y = 3.0 m (leaves N-S ground lane wide open underneath!)
@@ -345,7 +345,7 @@ export function buildSetPiece(
 
   if (kind === 'industrial_yard') {
     // Shipping containers, angled cargo crates, elevated loading platform + stairs
-    c.aabb(-15, 0, -15, 15, 0.02, 15, 'gravel', PAL.floorIndustrial);
+    c.aabb(-15, -0.04, -15, 15, 0.002, 15, 'gravel', PAL.floorIndustrial);
     c.marker(0, 4.6, 0, options?.cellLabel ?? 'INDUSTRIAL YARD', 'Containers & loading gantry');
 
     // Primary blue & orange 40ft shipping containers creating crisp close-mid lanes
@@ -377,7 +377,7 @@ export function buildSetPiece(
 
   if (kind === 'city_block') {
     // Enterable 2-storey tactical building ("Heaven") with interior staircase & window perches
-    c.aabb(-15, 0, -15, 15, 0.02, 15, 'concrete', PAL.floorConcrete);
+    c.aabb(-15, -0.04, -15, 15, 0.002, 15, 'concrete', PAL.floorConcrete);
     c.marker(0, 6.2, 0, options?.cellLabel ?? 'CITY BLOCK', '2-storey building & courtyard');
 
     // Building footprint: x in [-7.5, 7.5], z in [-7.5, 7.5] (leaves generous 10.5m exterior streets on all 4 sides!)
@@ -440,7 +440,7 @@ export function buildSetPiece(
 
   if (kind === 'ruined_courtyard') {
     // Sandstone ruins, diagonal broken walls, rubble ramp to high parapet, central monument
-    c.aabb(-15, 0, -15, 15, 0.02, 15, 'gravel', PAL.floorSand);
+    c.aabb(-15, -0.04, -15, 15, 0.002, 15, 'gravel', PAL.floorSand);
     c.marker(0, 4.6, 0, options?.cellLabel ?? 'RUINED COURTYARD', 'Sandstone arches & rubble perch');
 
     // Central weathered sandstone plinth & pillars
@@ -472,7 +472,7 @@ export function buildSetPiece(
 
   if (kind === 'warehouse_mezzanine') {
     // Open-bay industrial warehouse with L-shaped upper steel catwalk & stacked pallet cover
-    c.aabb(-15, 0, -15, 15, 0.02, 15, 'concrete', PAL.floorIndustrial);
+    c.aabb(-15, -0.04, -15, 15, 0.002, 15, 'concrete', PAL.floorIndustrial);
     c.marker(0, 5.2, 0, options?.cellLabel ?? 'WAREHOUSE', 'Steel mezzanine & cargo stacks');
 
     // Structural steel columns supporting the mezzanine
@@ -508,7 +508,7 @@ export function buildSetPiece(
   }
 
   // 'market_alley' — Dense tactical bazaar with wooden market stalls, narrow flank alleys & awnings
-  c.aabb(-15, 0, -15, 15, 0.02, 15, 'gravel', PAL.floorMarket);
+  c.aabb(-15, -0.04, -15, 15, 0.002, 15, 'gravel', PAL.floorMarket, 'floor');
   c.marker(0, 4.5, 0, options?.cellLabel ?? 'MARKET ALLEY', 'Close-quarters bazaar stalls');
 
   // Four staggered market stall kiosks with overhead timber shade roofs

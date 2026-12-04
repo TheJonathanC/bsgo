@@ -549,9 +549,10 @@ describe('sim/ weapons, recoil, spread, and hitboxes', () => {
     expect(totalBounces).toBeGreaterThanOrEqual(1);
     expect(detonated).toBe(true);
 
-    // Frag splash: point-blank unobstructed target takes lethal damage; 1.2m takes heavy damage; wall-occluded takes 0!
-    expect(computeFragSplashDamage(0, 0.2, 16, 0, 0, 15.6, world)).toBeGreaterThanOrEqual(100);
-    expect(computeFragSplashDamage(0, 0.2, 16, 0, 0, 14.8, world)).toBeGreaterThanOrEqual(80);
+    // Frag splash: close-range (<= 2.5m) unobstructed target takes >= 100 lethal damage; 4.5m takes heavy damage; wall-occluded takes 0!
+    expect(computeFragSplashDamage(0, 0.2, 16, 0, 0, 15.6, world)).toBeGreaterThanOrEqual(135);
+    expect(computeFragSplashDamage(0, 0.2, 16, 0, 0, 13.5, world)).toBeGreaterThanOrEqual(100);
+    expect(computeFragSplashDamage(0, 0.2, 16, 0, 0, 11.5, world)).toBeGreaterThanOrEqual(65);
     const occludedDmg = computeFragSplashDamage(-9, 0.5, 38.0, -9, 0, 35.8, world);
     expect(occludedDmg).toBe(0);
 

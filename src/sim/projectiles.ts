@@ -58,8 +58,8 @@ export interface GrenadeStepResult {
 
 export const GRENADE_GRAVITY = 16.5;
 export const GRENADE_RADIUS = 0.08;
-export const FRAG_BLAST_RADIUS = 7.5;
-export const FRAG_MAX_DAMAGE = 112;
+export const FRAG_BLAST_RADIUS = 9.0;
+export const FRAG_MAX_DAMAGE = 155;
 export const FLASH_MAX_RADIUS = 19.0;
 export const SMOKE_RADIUS = 4.6;
 export const SMOKE_DURATION_SEC = 13.0;
@@ -272,7 +272,7 @@ export function computeFragSplashDamage(
   }
 
   const falloff = clamp(1 - splashDist / FRAG_BLAST_RADIUS, 0, 1);
-  return Math.round(FRAG_MAX_DAMAGE * Math.pow(falloff, 1.15));
+  return Math.round(FRAG_MAX_DAMAGE * Math.pow(falloff, 0.92));
 }
 
 /**

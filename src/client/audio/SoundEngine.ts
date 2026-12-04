@@ -1062,9 +1062,9 @@ export class SoundEngine {
     return buf;
   }
 
-  /** Seismic M67 Frag Grenade explosion */
+  /** Seismic M67 Frag Grenade explosion: shockwave crack + chest-thumping sub-bass + rolling debris tail */
   private synthFragExplosion(ctx: AudioContext, sr: number): AudioBuffer {
-    const dur = 1.05;
+    const dur = 1.45;
     const len = Math.floor(sr * dur);
     const buf = ctx.createBuffer(2, len, sr);
     const outL = buf.getChannelData(0);
@@ -1072,20 +1072,37 @@ export class SoundEngine {
     const rand = makePrng(851);
     let lpL = 0;
     let lpR = 0;
+    let midL = 0;
+    let midR = 0;
     let subPhase = 0;
     for (let i = 0; i < len; i++) {
       const t = i / sr;
       const nL = rand() * 2 - 1;
       const nR = rand() * 2 - 1;
-      subPhase += (Math.PI * 2 * (30 + 55 * Math.exp(-t * 24))) / sr;
-      const sub = Math.sin(subPhase) * Math.exp(-t * 5.2) * 1.4;
-      const crack = Math.tanh((nL + nR) * 2.8) * Math.exp(-t * 55) * 1.1;
-      const cut = 0.018 + 0.16 * Math.exp(-t * 4.5);
+      // Sharp overpressure shockwave crack (0..35ms)
+      const crack = Math.tanh((nL + nR) * 4.2) * Math.exp(-t * 48) * 1.45;
+      // Deep seismic sub-bass sweep (110Hz -> 24Hz)
+      subPhase += (Math.PI * 2 * (24 + 86 * Math.exp(-t * 18))) / sr;
+      const sub = Math.sin(subPhase) * Math.exp(-t * 3.8) * 1.65;
+      // Mid-frequency blast roar (30..250ms)
+      midL += (nL - midL) * (0.08 + 0.25 * Math.exp(-t * 9));
+      midR += (nR - midR) * (0.08 + 0.25 * Math.exp(-t * 9));
+      const roar = Math.exp(-t * 5.4) * (1 - Math.exp(-t * 140)) * 1.3;
+      // Long low-passed rolling concussive thunder tail
+      const cut = 0.014 + 0.14 * Math.exp(-t * 3.4);
       lpL += (nL - lpL) * cut;
       lpR += (nR - lpR) * cut;
-      const rumble = Math.exp(-t * 3.1) * 1.35;
-      outL[i] = Math.tanh((sub + crack + lpL * rumble) * 0.88);
-      outR[i] = Math.tanh((sub + crack + lpR * rumble) * 0.88);
+      const rumble = Math.exp(-t * 2.15) * 1.45;
+      // Subtle shrapnel/debris crackle pops between 80ms and 650ms
+      let debrisL = 0;
+      let debrisR = 0;
+      if (t > 0.06 && t < 0.7) {
+        const dEnv = Math.exp(-(t - 0.06) * 4.5);
+        if (Math.abs(nL) > 0.965) debrisL = nL * dEnv * 0.65;
+        if (Math.abs(nR) > 0.965) debrisR = nR * dEnv * 0.65;
+      }
+      outL[i] = Math.tanh((crack + sub + midL * roar + lpL * rumble + debrisL) * 0.92);
+      outR[i] = Math.tanh((crack + sub + midR * roar + lpR * rumble + debrisR) * 0.92);
     }
     return buf;
   }

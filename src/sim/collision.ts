@@ -616,7 +616,125 @@ export function sweepCapsule(
 }
 
 /**
+ * Downward-only ground probe that prioritizes walkable support surfaces (`supportNy >= minGroundNormalY`)
+ * so brushing against a wall, pillar, or angled OBB edge never masks the floor underneath and drops friction.
+ */
+export function sweepGround(
+  x: number,
+  feetY: number,
+  z: number,
+  maxDrop: number,
+  height: number,
+  radius: number,
+  skinWidth: number,
+  minGroundNormalY: number,
+  world: World,
+): SweepResult {
+  if (maxDrop <= 1e-9) {
+    return { hit: false, fraction: 1, nx: 0, ny: 1, nz: 0, supportNy: 1, surfaceTopY: Number.NaN, surface: 'concrete' };
+  }
+
+  const pad = radius + skinWidth + 0.1;
+  world.grid.queryAabb(x - pad, z - pad, x + pad, z + pad, queryScratch);
+  const count = queryScratch.length;
+  if (count === 0) {
+    return { hit: false, fraction: 1, nx: 0, ny: 1, nz: 0, supportNy: 1, surfaceTopY: Number.NaN, surface: 'concrete' };
+  }
+
+  const minY = feetY - maxDrop - skinWidth - 0.1;
+  const maxY = feetY + height + skinWidth + 0.1;
+  let activeCount = 0;
+  for (let i = 0; i < count; i++) {
+    const c = queryScratch[i]!;
+    if (c.maxY >= minY && c.minY <= maxY) {
+      queryScratch[activeCount++] = c;
+    }
+  }
+  if (activeCount === 0) {
+    return { hit: false, fraction: 1, nx: 0, ny: 1, nz: 0, supportNy: 1, surfaceTopY: Number.NaN, surface: 'concrete' };
+  }
+
+  const contactTol = skinWidth + 1e-4;
+  let t = 0;
+
+  for (let iter = 0; iter < 20; iter++) {
+    const py = feetY - maxDrop * t;
+
+    let minSafeDist = Number.POSITIVE_INFINITY;
+    let hitFound = false;
+    let hitMinDist = Number.POSITIVE_INFINITY;
+    let hitNx = 0;
+    let hitNy = 1;
+    let hitNz = 0;
+    let hitSupportNy = 1;
+    let hitSurfaceTopY = Number.NaN;
+    let hitSurface: SurfaceType = 'concrete';
+
+    for (let i = 0; i < activeCount; i++) {
+      const c = queryScratch[i]!;
+      capsuleVsCollider(x, py, z, height, radius, c, tempContact);
+      // Ignore vertical/steep side walls during ground probing so wall grazes cannot unground the player!
+      if (tempContact.supportNy < minGroundNormalY) continue;
+
+      const d = tempContact.signedDist;
+      const closing = maxDrop * tempContact.ny;
+
+      if (d <= contactTol) {
+        if (closing > 1e-6) {
+          if (d < hitMinDist) {
+            hitFound = true;
+            hitMinDist = d;
+            hitNx = tempContact.nx;
+            hitNy = tempContact.ny;
+            hitNz = tempContact.nz;
+            hitSupportNy = tempContact.supportNy;
+            hitSurfaceTopY = tempContact.surfaceTopY;
+            hitSurface = tempContact.surface;
+          }
+        }
+        continue;
+      }
+
+      if (d < minSafeDist) {
+        minSafeDist = d;
+      }
+    }
+
+    if (hitFound) {
+      return {
+        hit: true,
+        fraction: t,
+        nx: hitNx,
+        ny: hitNy,
+        nz: hitNz,
+        supportNy: hitSupportNy,
+        surfaceTopY: hitSurfaceTopY,
+        surface: hitSurface,
+      };
+    }
+
+    if (!Number.isFinite(minSafeDist)) {
+      return { hit: false, fraction: 1, nx: 0, ny: 1, nz: 0, supportNy: 1, surfaceTopY: Number.NaN, surface: 'concrete' };
+    }
+
+    const stepFrac = (minSafeDist - skinWidth) / maxDrop;
+    if (stepFrac <= 1e-6) {
+      t += Math.min(1 - t, 1e-4 / maxDrop);
+    } else {
+      t += stepFrac;
+    }
+
+    if (t >= 1) {
+      return { hit: false, fraction: 1, nx: 0, ny: 1, nz: 0, supportNy: 1, surfaceTopY: Number.NaN, surface: 'concrete' };
+    }
+  }
+
+  return { hit: false, fraction: t, nx: 0, ny: 1, nz: 0, supportNy: 1, surfaceTopY: Number.NaN, surface: 'concrete' };
+}
+
+/**
  * Resolves any residual overlap so the capsule can never become wedged in corners or seams.
+ * Walkable top-surface contacts push purely vertically (+Y) so players never slide off step/box rims.
  */
 export function depenetrateCapsule(
   pos: { x: number; y: number; z: number },
@@ -636,6 +754,7 @@ export function depenetrateCapsule(
     let pushNx = 0;
     let pushNy = 0;
     let pushNz = 0;
+    let pushSupportNy = 0;
     let found = false;
 
     for (let i = 0; i < count; i++) {
@@ -647,15 +766,21 @@ export function depenetrateCapsule(
         pushNx = tempContact.nx;
         pushNy = tempContact.ny;
         pushNz = tempContact.nz;
+        pushSupportNy = tempContact.supportNy;
         found = true;
       }
     }
 
     if (!found) break;
     const push = targetDist - deepest + 1e-4;
-    pos.x += pushNx * push;
-    pos.y += pushNy * push;
-    pos.z += pushNz * push;
+    if (pushSupportNy >= 0.69 && pushNy > 0.15) {
+      // Lift cleanly onto walkable floor/step/ramp instead of sliding sideways off the lip
+      pos.y += push / Math.max(0.5, pushNy);
+    } else {
+      pos.x += pushNx * push;
+      pos.y += pushNy * push;
+      pos.z += pushNz * push;
+    }
   }
 }
 

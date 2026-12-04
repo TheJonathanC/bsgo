@@ -16,6 +16,7 @@ import {
   WEAPONS,
   applyAmmoPickupToWeapon,
   applyLoadoutToWeaponState,
+  applyMeleeKnockback,
   applyMeleeLunge,
   applyWeaponCameraPunch,
   clamp,
@@ -105,6 +106,8 @@ function bootstrap(): void {
   let { world, dummies } = createWorldFromConfig(currentMapConfig);
   let activePickups: PickupRuntimeState[] = createPickupRuntimeStates(world.pickups);
   let soloHp = 100;
+  let soloAlive = true;
+  let soloRespawnTimerSec = 0;
 
   const getActiveSpawn = () => {
     const list = currentSpawnSide === 'blue' ? world.blueSpawns : world.redSpawns;
@@ -175,6 +178,8 @@ function bootstrap(): void {
     currState = clonePlayerState(fresh);
     currWeapon = createInitialWeaponState(settings.loadout.primary, settings.loadout);
     soloHp = 100;
+    soloAlive = true;
+    soloRespawnTimerSec = 0;
     smoothCameraFeetY = currState.y;
     landDipY = 0;
     landDipVel = 0;
@@ -297,7 +302,7 @@ function bootstrap(): void {
       hitNormalScratch.set(0, 1, 0);
       effects.spawnImpact(hitPointScratch, hitNormalScratch, 'concrete', true);
 
-      if (msg.attackerId === localId) {
+      if (msg.attackerId === localId && msg.victimId !== localId) {
         if (msg.meleeKind) {
           const isBackstab = Boolean(msg.backstab);
           sound.playMeleeHit(msg.meleeKind === 'stab', isBackstab);
@@ -308,12 +313,14 @@ function bootstrap(): void {
         if (msg.killed) sound.playKillConfirm();
 
         hud.triggerHitmarker(msg.zone, msg.killed, Boolean(msg.backstab));
-      } else if (msg.victimId === localId) {
+      }
+      if (msg.victimId === localId) {
+        const isSelfHit = msg.attackerId === localId;
         const isHs = !msg.meleeKind && msg.zone === 'head';
-        const isCrit = isHs || Boolean(msg.backstab);
+        const isCrit = isHs || Boolean(msg.backstab) || msg.damage >= 75;
         hud.triggerDamageTaken(msg.ax, msg.az, msg.damage, isCrit);
         sound.playDamaged(isCrit);
-        landDipVel -= isCrit ? 1.65 : msg.meleeKind ? 1.35 : 0.95;
+        landDipVel -= isCrit ? 1.85 : msg.meleeKind ? 1.35 : 0.95;
         if (msg.meleeKind) {
           const yaw = input.getLiveYaw();
           const sideDot = (msg.ax - currState.x) * Math.cos(yaw) + (msg.az - currState.z) * -Math.sin(yaw);
@@ -327,7 +334,7 @@ function bootstrap(): void {
           const sideDot = (msg.ax - currState.x) * Math.cos(yaw) + (msg.az - currState.z) * -Math.sin(yaw);
           deathRollSign = sideDot >= 0 ? -1 : 1;
           hud.showDeathScreen({
-            killerName: msg.attackerName,
+            killerName: isSelfHit ? 'Yourself' : msg.attackerName,
             killerTeam: msg.attackerTeam,
             weapon: msg.weapon,
             meleeKind: msg.meleeKind,
@@ -399,10 +406,10 @@ function bootstrap(): void {
       if (msg.kind === 'frag') {
         effects.spawnExplosion(hitPointScratch);
         sound.playFragExplosion(dist);
-        if (dist < 14) {
-          const shake = clamp(1 - dist / 14, 0, 1);
-          applyWeaponCameraPunch(currWeapon, -shake * 9, (Math.random() - 0.5) * shake * 10);
-          landDipVel -= shake * 1.1;
+        if (dist < 17) {
+          const shake = clamp(1 - dist / 17, 0, 1);
+          applyWeaponCameraPunch(currWeapon, -shake * 16, (Math.random() - 0.5) * shake * 14);
+          landDipVel -= shake * 2.1;
         }
       } else if (msg.kind === 'smoke') {
         activeSmokeClouds.push({
@@ -813,8 +820,15 @@ function bootstrap(): void {
           : tickInput;
         const effectiveCmd = freezeClient ? {} : weaponCmd;
 
-        const aliveLocal = netMode === 'solo' || net.isLocalAlive();
+        const aliveLocal = netMode === 'solo' ? soloAlive : net.isLocalAlive();
         const moveScale = getWeaponMoveSpeedScale(currWeapon);
+
+        if (netMode === 'solo' && !soloAlive) {
+          soloRespawnTimerSec -= TICK_DT;
+          if (soloRespawnTimerSec <= 0) {
+            resetToSpawn();
+          }
+        }
 
         if (aliveLocal && !menuHub.isMenuOrbitActive()) {
           currState = stepPlayer(prevState, effectiveInput, world, tunables, moveScale);
@@ -979,7 +993,7 @@ function bootstrap(): void {
         // Step local pickup pads in Solo mode (and visual cooldown decay on Client)
         if (activePickups.length > 0) {
           stepPickupTimers(activePickups, TICK_DT);
-          if (netMode === 'solo' && !menuHub.isMenuOrbitActive()) {
+          if (netMode === 'solo' && soloAlive && !menuHub.isMenuOrbitActive()) {
             for (const pk of activePickups) {
               if (!isPlayerWithinPickup(currState.x, currState.y, currState.z, pk)) continue;
               let consumed = false;
@@ -1019,15 +1033,36 @@ function bootstrap(): void {
             if (det.kind === 'frag') {
               effects.spawnExplosion(hitPointScratch);
               sound.playFragExplosion(dist);
-              if (dist < 14) {
-                const shake = clamp(1 - dist / 14, 0, 1);
-                applyWeaponCameraPunch(currWeapon, -shake * 9, (Math.random() - 0.5) * shake * 10);
-                landDipVel -= shake * 1.1;
+              if (dist < 17) {
+                const shake = clamp(1 - dist / 17, 0, 1);
+                applyWeaponCameraPunch(currWeapon, -shake * 16, (Math.random() - 0.5) * shake * 14);
+                landDipVel -= shake * 2.1;
               }
               const selfDmg = computeFragSplashDamage(det.x, det.y, det.z, currState.x, currState.y, currState.z, world);
-              if (selfDmg > 0) {
-                soloHp = Math.max(15, soloHp - Math.round(selfDmg * 0.4));
-                hud.triggerDamageTaken(det.x, det.z, Math.round(selfDmg * 0.4), false);
+              if (selfDmg > 0 && soloAlive) {
+                const kbDx = currState.x - det.x;
+                const kbDz = currState.z - det.z;
+                currState = applyMeleeKnockback(currState, kbDx, kbDz, Math.min(9.5, 3.2 + selfDmg * 0.05), 3.1);
+                soloHp = Math.max(0, soloHp - selfDmg);
+                hud.triggerDamageTaken(det.x, det.z, selfDmg, selfDmg >= 75);
+                sound.playDamaged(selfDmg >= 75);
+                if (soloHp <= 0) {
+                  soloAlive = false;
+                  soloRespawnTimerSec = 2.4;
+                  deathAnimTime = 0;
+                  const yaw = input.getLiveYaw();
+                  const sideDot = (det.x - currState.x) * Math.cos(yaw) + (det.z - currState.z) * -Math.sin(yaw);
+                  deathRollSign = sideDot >= 0 ? -1 : 1;
+                  sound.playDeath();
+                  hud.showDeathScreen({
+                    killerName: 'Yourself',
+                    killerTeam: currentSpawnSide,
+                    weapon: 'frag',
+                    headshot: false,
+                    damage: selfDmg,
+                    respawnSec: 2.4,
+                  });
+                }
               }
               let hitAnyDummy = false;
               let killedAnyDummy = false;
@@ -1152,7 +1187,7 @@ function bootstrap(): void {
     const pose = getCameraPose(smoothedInterp, tunables, liveYaw, livePitch);
     pose.y += landDipY;
 
-    const isAliveNow = netMode === 'solo' || net.isLocalAlive();
+    const isAliveNow = netMode === 'solo' ? soloAlive : net.isLocalAlive();
     if (!isAliveNow) {
       deathAnimTime += frameSec;
       const t = clamp(deathAnimTime / 0.44, 0, 1);

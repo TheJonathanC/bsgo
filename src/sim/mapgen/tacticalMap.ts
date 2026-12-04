@@ -89,7 +89,7 @@ export function createTacticalArenaMap(
   // 1. BLUE SPAWN (NORTH, z = -54..-36) & RED SPAWN (SOUTH, z = +36..+54)
   // =========================================================================
   // Blue Spawn floor accent + anti-spawn-kill courtyard dividers
-  b.addAabb(-26, 0, -54, 26, 0.015, -36, 'concrete', C_FLOOR_SPAWN_BLUE);
+  b.addAabb(-26, -0.04, -54, 26, 0.002, -36, 'concrete', C_FLOOR_SPAWN_BLUE, 'floor');
   b.addMarker(0, 4.2, -45, 'BLUE SPAWN', 'A Industrial (Right) · Mid Plaza (Center) · B City (Left)');
   // Spawn sightline-blocking screen walls (leave wide left/center/right exits!)
   b.addAabb(-14, 0, -37.5, -5.5, 4.2, -36.5, 'concrete', C_WALL_CONCRETE);
@@ -99,7 +99,7 @@ export function createTacticalArenaMap(
   b.addBoxCenter(20, 0, -45, 2.2, 1.5, 2.2, 'wood', C_WOOD);
 
   // Red Spawn floor accent + mirrored tactical exits
-  b.addAabb(-26, 0, 36, 26, 0.015, 54, 'concrete', C_FLOOR_SPAWN_RED);
+  b.addAabb(-26, -0.04, 36, 26, 0.002, 54, 'concrete', C_FLOOR_SPAWN_RED, 'floor');
   b.addMarker(0, 4.2, 45, 'RED SPAWN', 'A Industrial (Left) · Mid Plaza (Center) · B City (Right)');
   b.addAabb(-14, 0, 36.5, -5.5, 4.2, 37.5, 'concrete', C_WALL_CONCRETE);
   b.addAabb(5.5, 0, 36.5, 14, 4.2, 37.5, 'concrete', C_WALL_CONCRETE);
@@ -130,7 +130,7 @@ export function createTacticalArenaMap(
   // =========================================================================
   // 3. MID LANE — PLAZA, FOUNTAIN, ELEVATED OVERPASS BRIDGE & ARCHED ARCADE
   // =========================================================================
-  b.addAabb(-21, 0, -34, 21, 0.015, 34, 'gravel', C_GRAVEL);
+  b.addAabb(-21, -0.04, -34, 21, 0.002, 34, 'gravel', C_GRAVEL, 'floor');
   b.addMarker(0, 6.8, 0, 'MID PLAZA & OVERPASS', 'High ground bridge · Connectors to A & B');
 
   // Central octagonal-feel monument / fountain base (blocks direct spawn-to-spawn sniping!)
@@ -179,9 +179,9 @@ export function createTacticalArenaMap(
   // =========================================================================
   // 4. A SITE (WEST — INDUSTRIAL YARD, x = -69..-24, z = -34..+34)
   // =========================================================================
-  b.addAabb(-64, 0, -22, -28, 0.015, 22, 'concrete', C_FLOOR_SITE);
+  b.addAabb(-64, -0.04, -22, -28, 0.002, 22, 'concrete', C_FLOOR_SITE, 'floor');
   // Orange plant/capture zone pad on A Site
-  b.addAabb(-52, 0, -7, -40, 0.025, 7, 'concrete', C_SITE_PAD);
+  b.addAabb(-52, -0.04, -7, -40, 0.004, 7, 'concrete', C_SITE_PAD, 'floor');
   b.addMarker(-46, 5.8, 0, 'A SITE · INDUSTRIAL YARD', 'Containers · Warehouse Mezzanine · Smooth Stairs');
 
   // Stacked Shipping Containers (classic tight corners + jumpable top angles!)
@@ -228,9 +228,9 @@ export function createTacticalArenaMap(
   // =========================================================================
   // 5. B SITE (EAST — CITY BLOCK & RUINS, x = +24..+69, z = -34..+34)
   // =========================================================================
-  b.addAabb(28, 0, -22, 64, 0.015, 22, 'concrete', C_FLOOR_SITE);
+  b.addAabb(28, -0.04, -22, 64, 0.002, 22, 'concrete', C_FLOOR_SITE, 'floor');
   // Orange plant/capture zone pad on B Site
-  b.addAabb(40, 0, -7, 52, 0.025, 7, 'concrete', C_SITE_PAD);
+  b.addAabb(40, -0.04, -7, 52, 0.004, 7, 'concrete', C_SITE_PAD, 'floor');
   b.addMarker(46, 6.2, 0, 'B SITE · CITY & RUINS', '2-Storey Heaven Building · Window Peeks · Rubble Ramp');
 
   // Enterable 2-Storey Building ("B Heaven / Apartments") at x = 52..69, z = -18..+6

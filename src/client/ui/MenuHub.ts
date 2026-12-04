@@ -15,6 +15,7 @@ import {
 import {
   ALL_GAME_MODES,
   GAME_MODES,
+  GameModeId,
   MatchRules,
   getDefaultMatchRules,
   isTeamMode,
@@ -63,6 +64,28 @@ function getWeaponBars(id: WeaponId): { dmg: number; rof: number; mob: number } 
   const rof = Math.min(100, Math.round((s.fireRate / 14) * 100));
   const mob = Math.min(100, Math.round(((s.moveSpeedScale - 0.8) / 0.4) * 100));
   return { dmg, rof, mob };
+}
+
+function getModeRuleTag(mode: GameModeId): string {
+  const r = getDefaultMatchRules(mode);
+  const mins = Math.round(r.timeLimitSec / 60);
+  if (mode === 'duel') return `BO${r.scoreLimit * 2 - 1} · 1V1`;
+  if (mode === 'koth') return `${r.scoreLimit} PTS · ${mins}M`;
+  if (mode === 'gungame') return `${r.scoreLimit} TIERS · ${mins}M`;
+  return `${r.scoreLimit} KILLS · ${mins}M`;
+}
+
+function formatTimeOfDay(tod: TimeOfDayId): string {
+  switch (tod) {
+    case 'noon':
+      return 'Noon';
+    case 'golden':
+      return 'Sunset';
+    case 'overcast':
+      return 'Overcast';
+    case 'night':
+      return 'Night';
+  }
 }
 
 /**
@@ -199,10 +222,10 @@ export class MenuHub {
     this.shellEl.replaceChildren();
 
     // Top Navigation Bar
-    const topBar = el('div', 'mh-topbar');
+    const topBar = el('header', 'mh-topbar');
     const brand = el('div', 'mh-brand');
     brand.innerHTML = `<svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-      <rect width="64" height="64" rx="14" fill="#0d1118" stroke="#f59e0b" stroke-opacity="0.45" stroke-width="3"/>
+      <rect width="64" height="64" rx="14" fill="#0d1118" stroke="#f59e0b" stroke-opacity="0.55" stroke-width="3"/>
       <circle cx="32" cy="32" r="16" stroke="#f2f4f8" stroke-width="3.5"/>
       <line x1="32" y1="8" x2="32" y2="21" stroke="#f2f4f8" stroke-width="3.5" stroke-linecap="round"/>
       <line x1="32" y1="43" x2="32" y2="56" stroke="#f2f4f8" stroke-width="3.5" stroke-linecap="round"/>
@@ -212,7 +235,7 @@ export class MenuHub {
     </svg>`;
     brand.append(el('span', 'mh-brand-title', 'BSGO'), el('span', 'mh-brand-ver', APP_VERSION));
 
-    const nav = el('div', 'mh-nav');
+    const nav = el('nav', 'mh-nav');
     const tabs: Array<{ id: MenuTabId; label: string }> = [
       { id: 'play', label: isLobby ? 'ROOM LOBBY' : 'PLAY' },
       { id: 'loadout', label: 'LOADOUT' },
@@ -227,23 +250,33 @@ export class MenuHub {
       });
       nav.appendChild(btn);
     }
-    const settingsBtn = el('button', 'mh-nav-btn', 'SETTINGS');
+
+    const topRight = el('div', 'mh-top-right');
+    const settingsBtn = el('button', 'mh-icon-btn', 'SETTINGS');
     settingsBtn.type = 'button';
     settingsBtn.addEventListener('click', () => this.callbacks.onOpenSettings());
-    nav.appendChild(settingsBtn);
 
     const profile = this.account.getProfile();
-    const idPill = el('div', 'mh-id-pill');
+    const idPill = el('button', 'mh-id-pill');
+    idPill.type = 'button';
+    idPill.title = 'View Operator Profile';
     idPill.append(
       el('span', 'mh-id-tag', `[${profile.callsignTag}]`),
       el('span', 'mh-id-name', profile.displayName),
-      el('span', 'mh-id-kd', `K/D ${computeKdRatio(profile.stats)}`),
+      el('span', 'mh-id-sep', '·'),
+      el('span', 'mh-id-kd', `${computeKdRatio(profile.stats)} K/D`),
     );
+    idPill.addEventListener('click', () => {
+      this.activeTab = 'profile';
+      this.render();
+    });
 
-    topBar.append(brand, nav, idPill);
+    topRight.append(settingsBtn, idPill);
+    topBar.append(brand, nav, topRight);
     this.shellEl.appendChild(topBar);
 
-    const body = el('div', 'mh-body');
+    // Main Content Area
+    const body = el('main', 'mh-body');
     if (this.activeTab === 'loadout') {
       body.appendChild(this.buildLoadoutTab());
     } else if (this.activeTab === 'profile') {
@@ -254,56 +287,107 @@ export class MenuHub {
       body.appendChild(this.buildPlayTab());
     }
     this.shellEl.appendChild(body);
+
+    // Clean Footer Controls Legend
+    const footer = el('footer', 'mh-footer');
+    const binds: Array<[string, string]> = [
+      ['WASD', 'Move'],
+      ['Q / E', 'Lean'],
+      ['1–4', 'Weapons'],
+      ['F', 'Quick Knife'],
+      ['G', 'Grenade'],
+      ['V', 'Inspect'],
+      ['TAB', 'Scoreboard'],
+    ];
+    for (const [k, label] of binds) {
+      const item = el('span', 'mh-bind-item');
+      item.append(el('kbd', 'mh-kbd', k), el('span', 'mh-bind-lbl', label));
+      footer.appendChild(item);
+    }
+    this.shellEl.appendChild(footer);
   }
 
   private buildPlayTab(): HTMLDivElement {
     const grid = el('div', 'mh-play-grid');
 
-    // Left Column: Mode & Map Configurator
-    const left = el('div', 'mh-card');
-    left.appendChild(el('div', 'mh-card-kicker', 'GAME MODE'));
+    // Left Column: Structured Match Setup (Game Mode + Arena Configuration)
+    const left = el('div', 'mh-panel');
 
-    const modeGrid = el('div', 'mh-mode-grid');
+    const modeSection = el('section', 'mh-section');
+    const modeHeader = el('div', 'mh-section-head');
+    modeHeader.append(
+      el('span', 'mh-kicker', 'GAME MODE'),
+      el('span', 'mh-kicker-meta', `${ALL_GAME_MODES.length} MODES`),
+    );
+    modeSection.appendChild(modeHeader);
+
+    const modeList = el('div', 'mh-mode-list');
     for (const mId of ALL_GAME_MODES) {
       const meta = GAME_MODES[mId];
-      const btn = el('button', `mh-mode-card${this.draftRules.mode === mId ? ' active' : ''}`);
+      const active = this.draftRules.mode === mId;
+      const btn = el('button', `mh-mode-row${active ? ' active' : ''}`);
       btn.type = 'button';
-      btn.append(
-        el('div', 'mh-mode-name', meta.shortName),
+
+      const textCol = el('div', 'mh-mode-text');
+      textCol.append(
+        el('div', 'mh-mode-title', meta.name),
         el('div', 'mh-mode-desc', meta.description),
       );
+      const badge = el('span', 'mh-mode-badge', getModeRuleTag(mId));
+      btn.append(textCol, badge);
+
       btn.addEventListener('click', () => {
         this.draftRules = getDefaultMatchRules(mId);
         this.draftMap.pickupsEnabled = this.draftRules.pickupsEnabled;
         this.render();
       });
-      modeGrid.appendChild(btn);
+      modeList.appendChild(btn);
     }
-    left.appendChild(modeGrid);
+    modeSection.appendChild(modeList);
 
-    left.appendChild(el('div', 'mh-card-kicker mh-mt', 'MAP & SEED GENERATOR'));
-    left.appendChild(this.buildMapConfigControls(true));
-
-    // Right Column: Deploy Actions (Solo, Host, Join)
-    const right = el('div', 'mh-card mh-deploy-col');
-    right.appendChild(el('div', 'mh-card-kicker', 'DEPLOY'));
-
-    const summary = el('div', 'mh-deploy-summary');
-    const modeMeta = GAME_MODES[this.draftRules.mode];
-    summary.append(
-      el('div', 'mh-summary-title', modeMeta.name),
+    const mapSection = el('section', 'mh-section mh-section-divider');
+    const mapHeader = el('div', 'mh-section-head');
+    mapHeader.append(
+      el('span', 'mh-kicker', 'ARENA & ENVIRONMENT'),
       el(
-        'div',
-        'mh-summary-meta',
-        this.draftMap.preset === 'seeded'
-          ? `Seeded ${this.draftMap.gridSize}×${this.draftMap.gridSize} · ${this.draftMap.seed} · ${this.draftMap.timeOfDay.toUpperCase()}`
-          : this.draftMap.preset === 'tactical'
-            ? `Tactical Arena · ${this.draftMap.timeOfDay.toUpperCase()}`
-            : `Firing Range · ${this.draftMap.timeOfDay.toUpperCase()}`,
+        'span',
+        'mh-kicker-meta',
+        this.draftMap.preset === 'seeded' ? `SEED ${this.draftMap.seed}` : this.draftMap.preset.toUpperCase(),
       ),
     );
-    right.appendChild(summary);
+    mapSection.appendChild(mapHeader);
+    mapSection.appendChild(this.buildMapConfigControls(true));
 
+    left.append(modeSection, mapSection);
+
+    // Right Column: Match Briefing, Launch Actions, Join Room, Loadout Strip
+    const right = el('div', 'mh-panel mh-deploy-panel');
+
+    const briefSection = el('section', 'mh-section');
+    briefSection.appendChild(el('div', 'mh-kicker', 'MATCH BRIEFING'));
+    const modeMeta = GAME_MODES[this.draftRules.mode];
+    const briefCard = el('div', 'mh-brief-card');
+    briefCard.append(
+      el('div', 'mh-brief-title', modeMeta.name),
+      el('div', 'mh-brief-sub', modeMeta.description),
+    );
+
+    const metaGrid = el('div', 'mh-brief-tags');
+    const arenaLabel =
+      this.draftMap.preset === 'seeded'
+        ? `Seeded ${this.draftMap.gridSize}×${this.draftMap.gridSize}`
+        : this.draftMap.preset === 'tactical'
+          ? 'Tactical Arena'
+          : 'Firing Range';
+    metaGrid.append(
+      this.makeBriefTag('ARENA', arenaLabel),
+      this.makeBriefTag('LIGHTING', formatTimeOfDay(this.draftMap.timeOfDay)),
+      this.makeBriefTag('PICKUPS', this.draftMap.pickupsEnabled ? 'Enabled' : 'Off'),
+    );
+    briefCard.appendChild(metaGrid);
+    briefSection.appendChild(briefCard);
+
+    const launchSection = el('section', 'mh-section mh-launch-stack');
     const soloBtn = el('button', 'mh-cta-primary', 'PLAY SOLO / PRACTICE');
     soloBtn.type = 'button';
     soloBtn.addEventListener('click', () => {
@@ -316,9 +400,11 @@ export class MenuHub {
     hostBtn.addEventListener('click', () => {
       this.callbacks.onHostRoom({ ...this.draftMap }, { ...this.draftRules });
     });
+    launchSection.append(soloBtn, hostBtn);
 
-    const joinLabel = el('div', 'mh-card-kicker mh-mt', 'JOIN BY ROOM CODE');
-    const joinRow = el('div', 'mh-join-row');
+    const joinSection = el('section', 'mh-section mh-section-divider');
+    joinSection.appendChild(el('div', 'mh-kicker', 'JOIN PRIVATE ROOM'));
+    const joinRow = el('div', 'mh-inline-row');
     const codeInput = el('input', 'mh-input mh-code-input') as HTMLInputElement;
     codeInput.type = 'text';
     codeInput.maxLength = 6;
@@ -340,29 +426,57 @@ export class MenuHub {
       }
     });
     joinRow.append(codeInput, joinBtn);
+    joinSection.appendChild(joinRow);
 
-    const statusLine = el('div', 'mh-status-line', this.netStatus.statusText || this.statusToast);
+    const statusMsg = this.netStatus.statusText || this.statusToast;
+    if (statusMsg) {
+      joinSection.appendChild(el('div', 'mh-status-line', statusMsg));
+    }
 
-    const loadoutSnap = el('div', 'mh-loadout-preview');
-    loadoutSnap.append(
-      el('span', 'mh-chip', WEAPONS[this.settings.loadout.primary].name),
-      el('span', 'mh-chip', WEAPONS[this.settings.loadout.secondary].name),
-      el('span', 'mh-chip', WEAPONS[this.settings.loadout.grenade].name),
+    const loadoutSection = el('section', 'mh-section mh-section-divider mh-mt-auto');
+    const loadoutHead = el('div', 'mh-section-head');
+    loadoutHead.appendChild(el('span', 'mh-kicker', 'ACTIVE LOADOUT'));
+    const editLoadoutBtn = el('button', 'mh-link-btn', 'CUSTOMIZE →');
+    editLoadoutBtn.type = 'button';
+    editLoadoutBtn.addEventListener('click', () => {
+      this.activeTab = 'loadout';
+      this.render();
+    });
+    loadoutHead.appendChild(editLoadoutBtn);
+
+    const loadoutGrid = el('div', 'mh-loadout-strip');
+    loadoutGrid.append(
+      this.makeLoadoutPill('PRIMARY', WEAPONS[this.settings.loadout.primary].name),
+      this.makeLoadoutPill('SECONDARY', WEAPONS[this.settings.loadout.secondary].name),
+      this.makeLoadoutPill('ORDNANCE', WEAPONS[this.settings.loadout.grenade].name),
     );
+    loadoutSection.append(loadoutHead, loadoutGrid);
 
-    const hint = el(
-      'div',
-      'mh-controls-strip',
-      'WASD Move · Q/E Lean · 1-4 Weapons · F Quick Knife · G Grenade · V Inspect · Tab Scoreboard',
-    );
-
-    right.append(soloBtn, hostBtn, joinLabel, joinRow, statusLine, loadoutSnap, hint);
+    right.append(briefSection, launchSection, joinSection, loadoutSection);
     grid.append(left, right);
     return grid;
   }
 
+  private makeBriefTag(label: string, value: string): HTMLDivElement {
+    const cell = el('div', 'mh-brief-tag');
+    cell.append(el('span', 'mh-brief-tag-k', label), el('span', 'mh-brief-tag-v', value));
+    return cell;
+  }
+
+  private makeLoadoutPill(slot: string, name: string): HTMLDivElement {
+    const cell = el('div', 'mh-loadout-pill');
+    cell.append(el('span', 'mh-loadout-slot', slot), el('span', 'mh-loadout-name', name));
+    return cell;
+  }
+
+  private makeFormRow(label: string, control: HTMLElement): HTMLDivElement {
+    const row = el('div', 'mh-form-row');
+    row.append(el('span', 'mh-form-label', label), control);
+    return row;
+  }
+
   private buildMapConfigControls(editable: boolean): HTMLDivElement {
-    const wrap = el('div', 'mh-map-controls');
+    const wrap = el('div', 'mh-form');
 
     const emitPreviewOrHost = (): void => {
       if (this.visibleMode === 'lobby' && this.netStatus.mode === 'host') {
@@ -372,11 +486,11 @@ export class MenuHub {
       }
     };
 
-    // Preset row
-    const presetRow = el('div', 'mh-seg-row');
+    // Arena Preset
+    const presetSeg = el('div', 'mh-seg-group');
     const presets: Array<{ id: MapPresetId; label: string }> = [
-      { id: 'tactical', label: 'Tactical Arena' },
-      { id: 'seeded', label: 'Seeded Map' },
+      { id: 'tactical', label: 'Tactical' },
+      { id: 'seeded', label: 'Seeded' },
       { id: 'gym', label: 'Range' },
     ];
     for (const p of presets) {
@@ -388,18 +502,18 @@ export class MenuHub {
         emitPreviewOrHost();
         this.render();
       });
-      presetRow.appendChild(btn);
+      presetSeg.appendChild(btn);
     }
-    wrap.appendChild(presetRow);
+    wrap.appendChild(this.makeFormRow('Arena', presetSeg));
 
-    // Seeded options (Seed + Randomize + Grid Size + Spawn Layout)
+    // Seeded options
     if (this.draftMap.preset === 'seeded') {
-      const seedRow = el('div', 'mh-inline-row');
-      const seedInput = el('input', 'mh-input') as HTMLInputElement;
+      const seedControl = el('div', 'mh-inline-row');
+      const seedInput = el('input', 'mh-input mh-input-sm') as HTMLInputElement;
       seedInput.type = 'text';
       seedInput.maxLength = 24;
       seedInput.value = this.draftMap.seed;
-      seedInput.placeholder = 'MAP SEED (E.G. VORTEX-742)';
+      seedInput.placeholder = 'VORTEX-742';
       seedInput.disabled = !editable;
       seedInput.addEventListener('change', () => {
         const clean = seedInput.value.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24);
@@ -407,7 +521,7 @@ export class MenuHub {
         emitPreviewOrHost();
         this.render();
       });
-      const randBtn = el('button', 'mh-btn', 'RANDOM');
+      const randBtn = el('button', 'mh-btn mh-btn-sm', 'RANDOM');
       randBtn.type = 'button';
       randBtn.disabled = !editable;
       randBtn.addEventListener('click', () => {
@@ -415,14 +529,10 @@ export class MenuHub {
         emitPreviewOrHost();
         this.render();
       });
-      seedRow.append(seedInput, randBtn);
-      wrap.appendChild(seedRow);
+      seedControl.append(seedInput, randBtn);
+      wrap.appendChild(this.makeFormRow('Map Seed', seedControl));
 
-      // Grid size & Spawn layout
-      const subGrid = el('div', 'mh-two-col');
-      const sizeGroup = el('div', 'mh-field');
-      sizeGroup.appendChild(el('span', 'mh-field-label', 'GRID SIZE'));
-      const sizeRow = el('div', 'mh-seg-row');
+      const sizeSeg = el('div', 'mh-seg-group');
       for (const gs of [3, 4, 5] as MapGridSize[]) {
         const b = el('button', `mh-seg-btn${this.draftMap.gridSize === gs ? ' active' : ''}`, `${gs}×${gs}`);
         b.type = 'button';
@@ -432,15 +542,13 @@ export class MenuHub {
           emitPreviewOrHost();
           this.render();
         });
-        sizeRow.appendChild(b);
+        sizeSeg.appendChild(b);
       }
-      sizeGroup.appendChild(sizeRow);
+      wrap.appendChild(this.makeFormRow('Grid Size', sizeSeg));
 
-      const spawnGroup = el('div', 'mh-field');
-      spawnGroup.appendChild(el('span', 'mh-field-label', 'SPAWN LAYOUT'));
-      const spawnRow = el('div', 'mh-seg-row');
+      const spawnSeg = el('div', 'mh-seg-group');
       const layouts: Array<{ id: SpawnLayoutId; label: string }> = [
-        { id: 'diagonal', label: 'Diag' },
+        { id: 'diagonal', label: 'Diagonal' },
         { id: 'same_side', label: 'Flank' },
         { id: 'center', label: 'Center' },
       ];
@@ -453,22 +561,17 @@ export class MenuHub {
           emitPreviewOrHost();
           this.render();
         });
-        spawnRow.appendChild(b);
+        spawnSeg.appendChild(b);
       }
-      spawnGroup.appendChild(spawnRow);
-      subGrid.append(sizeGroup, spawnGroup);
-      wrap.appendChild(subGrid);
+      wrap.appendChild(this.makeFormRow('Spawns', spawnSeg));
     }
 
-    // Time of Day & Pickups row
-    const envGrid = el('div', 'mh-two-col');
-    const todGroup = el('div', 'mh-field');
-    todGroup.appendChild(el('span', 'mh-field-label', 'TIME OF DAY'));
-    const todRow = el('div', 'mh-seg-row');
+    // Time of Day
+    const todSeg = el('div', 'mh-seg-group');
     const tods: Array<{ id: TimeOfDayId; label: string }> = [
       { id: 'noon', label: 'Noon' },
       { id: 'golden', label: 'Sunset' },
-      { id: 'overcast', label: 'Cloud' },
+      { id: 'overcast', label: 'Overcast' },
       { id: 'night', label: 'Night' },
     ];
     for (const t of tods) {
@@ -480,18 +583,17 @@ export class MenuHub {
         emitPreviewOrHost();
         this.render();
       });
-      todRow.appendChild(b);
+      todSeg.appendChild(b);
     }
-    todGroup.appendChild(todRow);
+    wrap.appendChild(this.makeFormRow('Lighting', todSeg));
 
-    const pkGroup = el('div', 'mh-field');
-    pkGroup.appendChild(el('span', 'mh-field-label', 'HEALTH & AMMO PICKUPS'));
-    const pkRow = el('div', 'mh-seg-row');
+    // Pickups
+    const pkSeg = el('div', 'mh-seg-group');
     for (const enabled of [true, false]) {
       const b = el(
         'button',
         `mh-seg-btn${this.draftMap.pickupsEnabled === enabled ? ' active' : ''}`,
-        enabled ? 'On' : 'Off',
+        enabled ? 'Enabled' : 'Disabled',
       );
       b.type = 'button';
       b.disabled = !editable;
@@ -501,11 +603,9 @@ export class MenuHub {
         emitPreviewOrHost();
         this.render();
       });
-      pkRow.appendChild(b);
+      pkSeg.appendChild(b);
     }
-    pkGroup.appendChild(pkRow);
-    envGrid.append(todGroup, pkGroup);
-    wrap.appendChild(envGrid);
+    wrap.appendChild(this.makeFormRow('Pickups', pkSeg));
 
     return wrap;
   }
@@ -515,14 +615,16 @@ export class MenuHub {
     const ms = this.netStatus.matchState;
     const grid = el('div', 'mh-play-grid');
 
-    // Left Column: Room Code + Team Roster
-    const left = el('div', 'mh-card');
+    // Left Column: Room Code Banner + Structured Team Roster
+    const left = el('div', 'mh-panel');
+
     const codeBanner = el('div', 'mh-room-banner');
-    codeBanner.append(
-      el('div', 'mh-card-kicker', 'ROOM CODE'),
+    const codeText = el('div', 'mh-room-code-wrap');
+    codeText.append(
+      el('div', 'mh-kicker', 'PRIVATE ROOM CODE'),
       el('div', 'mh-room-code', this.netStatus.roomCode ?? '------'),
     );
-    const copyBtn = el('button', 'mh-btn', 'COPY INVITE');
+    const copyBtn = el('button', 'mh-btn mh-btn-sm', 'COPY INVITE');
     copyBtn.type = 'button';
     copyBtn.addEventListener('click', () => {
       const code = this.netStatus.roomCode ?? '';
@@ -533,10 +635,12 @@ export class MenuHub {
         copyBtn.textContent = 'COPY INVITE';
       }, 1400);
     });
-    codeBanner.appendChild(copyBtn);
+    codeBanner.append(codeText, copyBtn);
     left.appendChild(codeBanner);
 
     const teamBased = isTeamMode(ms.mode);
+    const rosterSection = el('section', 'mh-section mh-section-divider');
+    rosterSection.appendChild(el('div', 'mh-kicker', `CONNECTED SQUADS (${this.netStatus.roster.length}/10)`));
     const rosterEl = el('div', 'mh-lobby-roster');
     if (teamBased) {
       const makeCol = (team: 'red' | 'blue', title: string) => {
@@ -570,9 +674,10 @@ export class MenuHub {
       }
       rosterEl.appendChild(col);
     }
-    left.appendChild(rosterEl);
+    rosterSection.appendChild(rosterEl);
+    left.appendChild(rosterSection);
 
-    const lobbyActions = el('div', 'mh-inline-row mh-mt');
+    const lobbyActions = el('div', 'mh-inline-row mh-mt-auto');
     if (teamBased) {
       const swapBtn = el('button', 'mh-btn', 'SWITCH TEAM');
       swapBtn.type = 'button';
@@ -586,11 +691,13 @@ export class MenuHub {
     left.appendChild(lobbyActions);
 
     // Right Column: Host Match Rules & Map Controls + Start Match CTA
-    const right = el('div', 'mh-card');
-    right.appendChild(el('div', 'mh-card-kicker', isHost ? 'MATCH SETTINGS (HOST)' : 'MATCH SETTINGS (READ-ONLY)'));
+    const right = el('div', 'mh-panel');
+    const settingsSection = el('section', 'mh-section');
+    settingsSection.appendChild(
+      el('div', 'mh-kicker', isHost ? 'MATCH CONFIGURATION · HOST' : 'MATCH CONFIGURATION · READ-ONLY'),
+    );
 
-    // Compact mode pills
-    const modeRow = el('div', 'mh-seg-row');
+    const modeSeg = el('div', 'mh-seg-group');
     for (const mId of ALL_GAME_MODES) {
       const b = el('button', `mh-seg-btn${this.draftRules.mode === mId ? ' active' : ''}`, GAME_MODES[mId].shortName);
       b.type = 'button';
@@ -601,23 +708,22 @@ export class MenuHub {
         this.callbacks.onHostConfigChange({ ...this.draftMap }, { ...this.draftRules });
         this.render();
       });
-      modeRow.appendChild(b);
+      modeSeg.appendChild(b);
     }
-    right.appendChild(modeRow);
+    settingsSection.appendChild(this.makeFormRow('Mode', modeSeg));
 
-    // Custom score & time limit steppers
-    const rulesRow = el('div', 'mh-two-col mh-mt-sm');
-    const scoreField = el('div', 'mh-field');
+    const limitsRow = el('div', 'mh-inline-row');
     const scoreLabel =
       this.draftRules.mode === 'duel'
-        ? 'ROUNDS TO WIN'
+        ? 'Rounds'
         : this.draftRules.mode === 'koth'
-          ? 'POINT LIMIT'
+          ? 'Points'
           : this.draftRules.mode === 'gungame'
-            ? 'LADDER TIERS'
-            : 'KILL LIMIT';
-    scoreField.appendChild(el('span', 'mh-field-label', scoreLabel));
-    const scoreIn = el('input', 'mh-input') as HTMLInputElement;
+            ? 'Tiers'
+            : 'Kills';
+    const scoreWrap = el('div', 'mh-mini-input');
+    scoreWrap.appendChild(el('span', 'mh-mini-tag', scoreLabel));
+    const scoreIn = el('input', 'mh-input mh-input-sm') as HTMLInputElement;
     scoreIn.type = 'number';
     scoreIn.min = '1';
     scoreIn.max = '300';
@@ -627,11 +733,11 @@ export class MenuHub {
       this.draftRules.scoreLimit = Math.max(1, Math.min(300, Number(scoreIn.value) || this.draftRules.scoreLimit));
       this.callbacks.onHostConfigChange({ ...this.draftMap }, { ...this.draftRules });
     });
-    scoreField.appendChild(scoreIn);
+    scoreWrap.appendChild(scoreIn);
 
-    const timeField = el('div', 'mh-field');
-    timeField.appendChild(el('span', 'mh-field-label', 'TIME LIMIT (MIN)'));
-    const timeIn = el('input', 'mh-input') as HTMLInputElement;
+    const timeWrap = el('div', 'mh-mini-input');
+    timeWrap.appendChild(el('span', 'mh-mini-tag', 'Minutes'));
+    const timeIn = el('input', 'mh-input mh-input-sm') as HTMLInputElement;
     timeIn.type = 'number';
     timeIn.min = '1';
     timeIn.max = '30';
@@ -642,21 +748,24 @@ export class MenuHub {
       this.draftRules.timeLimitSec = mins * 60;
       this.callbacks.onHostConfigChange({ ...this.draftMap }, { ...this.draftRules });
     });
-    timeField.appendChild(timeIn);
-    rulesRow.append(scoreField, timeField);
-    right.appendChild(rulesRow);
+    timeWrap.appendChild(timeIn);
+    limitsRow.append(scoreWrap, timeWrap);
+    settingsSection.appendChild(this.makeFormRow('Rules', limitsRow));
 
-    right.appendChild(this.buildMapConfigControls(isHost));
+    const mapSection = el('section', 'mh-section mh-section-divider');
+    mapSection.appendChild(this.buildMapConfigControls(isHost));
 
+    const ctaWrap = el('div', 'mh-mt-auto');
     if (isHost) {
-      const startBtn = el('button', 'mh-cta-primary mh-mt', 'START MATCH');
+      const startBtn = el('button', 'mh-cta-primary', 'START MATCH');
       startBtn.type = 'button';
       startBtn.addEventListener('click', () => this.callbacks.onStartMatch());
-      right.appendChild(startBtn);
+      ctaWrap.appendChild(startBtn);
     } else {
-      right.appendChild(el('div', 'mh-wait-banner mh-mt', 'Waiting for Host to start the match…'));
+      ctaWrap.appendChild(el('div', 'mh-wait-banner', 'Waiting for Host to start the match…'));
     }
 
+    right.append(settingsSection, mapSection, ctaWrap);
     grid.append(left, right);
     return grid;
   }
@@ -664,20 +773,25 @@ export class MenuHub {
   private buildLoadoutTab(): HTMLDivElement {
     const wrap = el('div', 'mh-loadout-grid');
 
-    const makeSection = (title: string, ids: readonly WeaponId[], slotKey: keyof PlayerLoadout) => {
-      const card = el('div', 'mh-card');
-      card.appendChild(el('div', 'mh-card-kicker', title));
-      const list = el('div', 'mh-weapon-list');
+    const makeSection = (slotBadge: string, title: string, ids: readonly WeaponId[], slotKey: keyof PlayerLoadout) => {
+      const panel = el('div', 'mh-panel');
+      const head = el('div', 'mh-section-head');
+      head.append(el('span', 'mh-kicker', title), el('span', 'mh-kicker-meta', slotBadge));
+      panel.appendChild(head);
 
+      const list = el('div', 'mh-weapon-list');
       for (const id of ids) {
         const spec = WEAPONS[id];
         const active = this.settings.loadout[slotKey] === id;
         const item = el('button', `mh-weapon-card${active ? ' active' : ''}`);
         item.type = 'button';
-        item.append(
-          el('div', 'mh-weapon-head', spec.name),
-          el('div', 'mh-weapon-desc', spec.shortDesc),
-        );
+
+        const topRow = el('div', 'mh-weapon-top');
+        topRow.appendChild(el('span', 'mh-weapon-head', spec.name));
+        if (active) {
+          topRow.appendChild(el('span', 'mh-equipped-tag', 'EQUIPPED'));
+        }
+        item.append(topRow, el('div', 'mh-weapon-desc', spec.shortDesc));
 
         if (!spec.isGrenade) {
           const bars = getWeaponBars(id);
@@ -688,7 +802,11 @@ export class MenuHub {
             const fill = el('div', 'mh-stat-fill');
             fill.style.width = `${pct}%`;
             track.appendChild(fill);
-            row.append(el('span', 'mh-stat-lbl', label), track);
+            row.append(
+              el('span', 'mh-stat-lbl', label),
+              track,
+              el('span', 'mh-stat-num', String(pct)),
+            );
             statEl.appendChild(row);
           };
           addBar('DMG', bars.dmg);
@@ -705,20 +823,24 @@ export class MenuHub {
         });
         list.appendChild(item);
       }
-      card.appendChild(list);
-      return card;
+      panel.appendChild(list);
+      return panel;
     };
 
     wrap.append(
-      makeSection('PRIMARY · SLOT 1', PRIMARY_WEAPONS, 'primary'),
-      makeSection('SECONDARY · SLOT 2', SECONDARY_WEAPONS, 'secondary'),
-      makeSection('TACTICAL GRENADE · SLOT 4 / G', GRENADE_WEAPONS, 'grenade'),
+      makeSection('SLOT 1', 'PRIMARY WEAPON', PRIMARY_WEAPONS, 'primary'),
+      makeSection('SLOT 2', 'SIDEARM', SECONDARY_WEAPONS, 'secondary'),
+      makeSection('SLOT 4 · G', 'TACTICAL ORDNANCE', GRENADE_WEAPONS, 'grenade'),
     );
 
-    const meleeNote = el(
-      'div',
-      'mh-melee-banner',
-      'SLOT 3 · COMBAT KNIFE — +18% Sprint Speed · F Quick Slash (50 dmg) · Charged RMB Stab (65–90 dmg) · Backstab 1-Shot (150 dmg)',
+    const meleeNote = el('div', 'mh-melee-banner');
+    meleeNote.append(
+      el('span', 'mh-melee-badge', 'SLOT 3 · COMBAT KNIFE'),
+      el(
+        'span',
+        'mh-melee-text',
+        '+18% Sprint Speed · F Quick Slash (50 dmg) · Charged RMB Stab (65–90 dmg) · Backstab 1-Shot (150 dmg)',
+      ),
     );
     const container = el('div', 'mh-loadout-outer');
     container.append(wrap, meleeNote);
@@ -730,14 +852,14 @@ export class MenuHub {
     const cloud = this.account.getCloudStatus();
     const grid = el('div', 'mh-play-grid');
 
-    // Left: Identity & Career Stats
-    const left = el('div', 'mh-card');
-    left.appendChild(el('div', 'mh-card-kicker', 'OPERATOR IDENTITY'));
+    // Left: Identity & Career Combat Record
+    const left = el('div', 'mh-panel');
 
-    const idRow = el('div', 'mh-two-col');
-    const nameField = el('div', 'mh-field');
-    nameField.appendChild(el('span', 'mh-field-label', 'DISPLAY NAME'));
-    const nameIn = el('input', 'mh-input') as HTMLInputElement;
+    const idSection = el('section', 'mh-section');
+    idSection.appendChild(el('div', 'mh-kicker', 'OPERATOR IDENTITY'));
+    const form = el('div', 'mh-form');
+
+    const nameIn = el('input', 'mh-input mh-input-sm') as HTMLInputElement;
     nameIn.type = 'text';
     nameIn.maxLength = 14;
     nameIn.value = profile.displayName;
@@ -746,11 +868,9 @@ export class MenuHub {
       this.callbacks.onProfileUpdated(updated.displayName);
       this.render();
     });
-    nameField.appendChild(nameIn);
+    form.appendChild(this.makeFormRow('Display Name', nameIn));
 
-    const tagField = el('div', 'mh-field');
-    tagField.appendChild(el('span', 'mh-field-label', 'CLAN / CALLSIGN TAG'));
-    const tagIn = el('input', 'mh-input') as HTMLInputElement;
+    const tagIn = el('input', 'mh-input mh-input-sm') as HTMLInputElement;
     tagIn.type = 'text';
     tagIn.maxLength = 4;
     tagIn.value = profile.callsignTag;
@@ -758,11 +878,11 @@ export class MenuHub {
       this.account.updateIdentity(profile.displayName, tagIn.value);
       this.render();
     });
-    tagField.appendChild(tagIn);
-    idRow.append(nameField, tagField);
-    left.appendChild(idRow);
+    form.appendChild(this.makeFormRow('Callsign Tag', tagIn));
+    idSection.appendChild(form);
 
-    left.appendChild(el('div', 'mh-card-kicker mh-mt', 'CAREER COMBAT RECORD'));
+    const statsSection = el('section', 'mh-section mh-section-divider');
+    statsSection.appendChild(el('div', 'mh-kicker', 'CAREER COMBAT RECORD'));
     const statsGrid = el('div', 'mh-stats-grid');
     const items: Array<[string, string]> = [
       ['KILLS', String(profile.stats.kills)],
@@ -780,21 +900,23 @@ export class MenuHub {
       box.append(el('div', 'mh-stat-val', v), el('div', 'mh-stat-key', k));
       statsGrid.appendChild(box);
     }
-    left.appendChild(statsGrid);
+    statsSection.appendChild(statsGrid);
+    left.append(idSection, statsSection);
 
-    // Right: Local Backup + Cloud Architecture Slot
-    const right = el('div', 'mh-card');
-    right.appendChild(el('div', 'mh-card-kicker', 'ACCOUNT & PORTABILITY'));
-    right.appendChild(el('div', 'mh-cloud-badge', cloud.label));
-    right.appendChild(
+    // Right: Local Backup & Cloud Readiness
+    const right = el('div', 'mh-panel');
+    const portSection = el('section', 'mh-section');
+    portSection.append(
+      el('div', 'mh-kicker', 'PROFILE STORAGE'),
+      el('div', 'mh-cloud-badge', cloud.label),
       el(
         'p',
         'mh-body-copy',
-        'Your stats, callsign, and favorite loadout are saved locally in this browser with zero backend lock-in. Export a JSON backup anytime or import it on another device. Ready for future OAuth / Cloud Sync.',
+        'Stats, callsign, and favorite loadout are stored locally in this browser with zero backend lock-in. Export a JSON backup anytime or import it on another device.',
       ),
     );
 
-    const btnCol = el('div', 'mh-btn-stack mh-mt');
+    const btnCol = el('div', 'mh-btn-stack mh-section mh-section-divider');
     const exportBtn = el('button', 'mh-btn', 'EXPORT PROFILE JSON');
     exportBtn.type = 'button';
     exportBtn.addEventListener('click', () => {
@@ -840,7 +962,10 @@ export class MenuHub {
     });
 
     btnCol.append(exportBtn, importBtn, importInput, resetBtn);
-    right.append(btnCol, el('div', 'mh-status-line', this.statusToast));
+    right.append(portSection, btnCol);
+    if (this.statusToast) {
+      right.appendChild(el('div', 'mh-status-line', this.statusToast));
+    }
 
     grid.append(left, right);
     return grid;
@@ -851,7 +976,13 @@ export class MenuHub {
     const card = el('div', 'mh-pause-card');
     const ms = this.netStatus.matchState;
     card.append(
-      el('div', 'mh-card-kicker', this.netStatus.mode === 'solo' ? 'SOLO PRACTICE · PAUSED' : `ROOM ${this.netStatus.roomCode ?? ''} · ${GAME_MODES[ms.mode].shortName}`),
+      el(
+        'div',
+        'mh-kicker',
+        this.netStatus.mode === 'solo'
+          ? 'SOLO PRACTICE · PAUSED'
+          : `ROOM ${this.netStatus.roomCode ?? ''} · ${GAME_MODES[ms.mode].shortName}`,
+      ),
       el('div', 'mh-pause-title', 'PAUSED'),
     );
 
@@ -906,7 +1037,7 @@ export class MenuHub {
 
     const card = el('div', 'mh-matchend-card');
     card.append(
-      el('div', 'mh-card-kicker', `${GAME_MODES[ms.mode].name.toUpperCase()} · MATCH COMPLETE`),
+      el('div', 'mh-kicker', `${GAME_MODES[ms.mode].name.toUpperCase()} · MATCH COMPLETE`),
       el('div', `mh-winner-title mh-win-${ms.winnerTeam}`, ms.winnerLabel || 'MATCH OVER'),
     );
 
@@ -943,7 +1074,7 @@ export class MenuHub {
     }
     card.appendChild(table);
 
-    const footer = el('div', 'mh-inline-row mh-mt');
+    const footer = el('div', 'mh-inline-row mh-section mh-section-divider');
     if (isHost) {
       const rematchBtn = el('button', 'mh-cta-primary', 'REMATCH');
       rematchBtn.type = 'button';
