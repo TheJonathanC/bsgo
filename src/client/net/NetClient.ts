@@ -109,7 +109,7 @@ export class NetClient {
   private localHp = 100;
   private localAlive = true;
   private pingMs = 0;
-  private statusText = 'Solo Sandbox';
+  private statusText = '';
   private roster: RosterEntry[] = [];
   private killFeed: KillFeedEvent[] = [];
 
@@ -217,7 +217,7 @@ export class NetClient {
   ): Promise<string> {
     await this.leaveSession();
     this.connecting = true;
-    this.statusText = 'Creating room...';
+    this.statusText = 'Creating room…';
     this.emitStatus();
 
     try {
@@ -250,8 +250,7 @@ export class NetClient {
 
       this.roster = this.hostServer.getRoster();
       this.connecting = false;
-      const modeTag = created.storage === 'redis' ? 'Redis' : 'Local';
-      this.statusText = `Hosting ${created.code} (${modeTag}) · Share code!`;
+      this.statusText = '';
       this.emitStatus();
 
       // Poll for joining peers every 1.5 s
@@ -278,7 +277,7 @@ export class NetClient {
       return created.code;
     } catch (err) {
       this.connecting = false;
-      this.statusText = `Host failed: ${err instanceof Error ? err.message : String(err)}`;
+      this.statusText = 'Couldn\'t create a room. Try again.';
       this.emitStatus();
       throw err;
     }
@@ -290,7 +289,7 @@ export class NetClient {
   async joinRoom(rawCode: string, playerName: string): Promise<void> {
     const code = rawCode.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
     if (code.length !== 6) {
-      this.statusText = 'Enter a 6-character room code.';
+      this.statusText = 'Enter a 6-character code.';
       this.emitStatus();
       throw new Error('Room code must be 6 characters.');
     }
@@ -300,14 +299,14 @@ export class NetClient {
     this.welcomeReceived = false;
     this.netInputTick = 0;
     this.connecting = true;
-    this.statusText = `Joining ${code}...`;
+    this.statusText = 'Joining…';
     this.emitStatus();
 
     try {
       this.iceServers = await this.signaling.getIceServers();
       const joined = await this.signaling.joinRoom(code, playerName);
 
-      this.statusText = `Connecting P2P to ${joined.hostName}...`;
+      this.statusText = `Connecting to ${joined.hostName}…`;
       this.emitStatus();
 
       let connectedResolve: (() => void) | null = null;
@@ -368,7 +367,7 @@ export class NetClient {
       this.mode = 'client';
       this.roomCode = joined.code;
       this.connecting = false;
-      this.statusText = `Connected to ${joined.code}`;
+      this.statusText = '';
       this.callbacks.onMapChange(joined.mapId);
       this.emitStatus();
 
@@ -380,7 +379,7 @@ export class NetClient {
     } catch (err) {
       this.connecting = false;
       const msg = err instanceof Error ? err.message : String(err);
-      this.statusText = `Join failed: ${msg}`;
+      this.statusText = `Couldn't join: ${msg}`;
       this.cleanupTransportOnly();
       this.emitStatus();
       throw err;
@@ -408,7 +407,7 @@ export class NetClient {
     this.pingMs = 0;
     this.roster = [];
     this.killFeed = [];
-    if (resetStatus) this.statusText = 'Solo Sandbox';
+    if (resetStatus) this.statusText = '';
     this.emitStatus();
   }
 
@@ -566,7 +565,7 @@ export class NetClient {
         if (s.id === this.localPlayerId) continue;
         out.push({
           id: s.id,
-          name: nameMap.get(s.id) ?? `Bean#${s.id}`,
+          name: nameMap.get(s.id) ?? `Player ${s.id}`,
           team: s.team,
           alive: s.alive,
           hp: s.hp,
@@ -610,7 +609,7 @@ export class NetClient {
           if (s.id === this.localPlayerId) continue;
           out.push({
             id: s.id,
-            name: nameMap.get(s.id) ?? `Bean#${s.id}`,
+            name: nameMap.get(s.id) ?? `Player ${s.id}`,
             team: s.team,
             alive: s.alive,
             hp: s.hp,
@@ -639,7 +638,7 @@ export class NetClient {
 
           out.push({
             id: b.id,
-            name: nameMap.get(b.id) ?? `Bean#${b.id}`,
+            name: nameMap.get(b.id) ?? `Player ${b.id}`,
             team: b.team,
             alive: b.alive,
             hp: b.hp,
@@ -781,7 +780,7 @@ export class NetClient {
       this.reconOffsetY = 0;
       this.reconOffsetZ = 0;
       this.roster = msg.roster;
-      this.statusText = `Room ${msg.roomCode} · ${msg.team.toUpperCase()} Team`;
+      this.statusText = '';
       this.callbacks.onMapChange(msg.mapId);
       // Immediately place joining player in their own assigned team spawn pad!
       this.callbacks.onLocalRespawn(msg.spawnX, msg.spawnY, msg.spawnZ, msg.spawnYaw);

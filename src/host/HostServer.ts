@@ -869,7 +869,7 @@ export class HostServer {
   }
 
   private dedupeName(raw: string, ignoreId?: number): string {
-    const base = raw.replace(/[^a-zA-Z0-9 _-]/g, '').trim().slice(0, 14) || 'Bean';
+    const base = raw.replace(/[^a-zA-Z0-9 _-]/g, '').trim().slice(0, 14) || 'Player';
     const exists = (candidate: string): boolean => {
       for (const p of this.players.values()) {
         if (p.id !== ignoreId && p.name.toLowerCase() === candidate.toLowerCase()) return true;

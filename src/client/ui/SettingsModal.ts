@@ -34,6 +34,12 @@ export class SettingsModal {
 
     this.backdrop = document.createElement('div');
     this.backdrop.className = 'modal-backdrop hidden';
+    this.backdrop.addEventListener('mousedown', (e) => {
+      if (e.target === this.backdrop) this.hide();
+    });
+    window.addEventListener('keydown', (e) => {
+      if (this.visible && e.code === 'Escape') this.hide();
+    });
 
     const card = document.createElement('div');
     card.className = 'modal-card';
@@ -52,7 +58,7 @@ export class SettingsModal {
     const tabs = document.createElement('div');
     tabs.className = 'modal-tabs';
     const tabDefs: Array<[TabId, string]> = [
-      ['controls', 'Mouse & Controls'],
+      ['controls', 'Mouse'],
       ['video', 'Video & Audio'],
       ['crosshair', 'Crosshair'],
       ['keybinds', 'Keybinds'],
@@ -77,11 +83,13 @@ export class SettingsModal {
     footer.className = 'panel-footer';
 
     const resetBtn = document.createElement('button');
-    resetBtn.className = 'btn';
-    resetBtn.textContent = 'Reset Defaults';
+    resetBtn.className = 'btn btn-ghost';
+    resetBtn.textContent = 'Reset to defaults';
     resetBtn.addEventListener('click', () => {
       const fresh = createDefaultSettings();
+      const keepName = this.settings.playerName;
       Object.assign(this.settings, fresh);
+      this.settings.playerName = keepName;
       this.settings.crosshair = { ...fresh.crosshair };
       this.settings.keybinds = { ...DEFAULT_KEYBINDS };
       this.emit();
@@ -106,6 +114,7 @@ export class SettingsModal {
   }
 
   hide(): void {
+    if (!this.visible) return;
     this.callbacks.onCancelKeyCapture();
     this.visible = false;
     this.backdrop.classList.add('hidden');
@@ -125,6 +134,7 @@ export class SettingsModal {
       btn.classList.toggle('active', id === this.activeTab);
     }
     this.bodyEl.innerHTML = '';
+    this.bodyEl.classList.toggle('panel-body-compact', this.activeTab === 'keybinds');
 
     if (this.activeTab === 'controls') this.renderControlsTab();
     else if (this.activeTab === 'video') this.renderVideoTab();
@@ -136,7 +146,15 @@ export class SettingsModal {
     const row = document.createElement('div');
     row.className = 'setting-row';
     const left = document.createElement('div');
-    left.innerHTML = `<div>${label}</div>${hint ? `<div class="setting-hint">${hint}</div>` : ''}`;
+    const labelEl = document.createElement('div');
+    labelEl.textContent = label;
+    left.appendChild(labelEl);
+    if (hint) {
+      const hintEl = document.createElement('div');
+      hintEl.className = 'setting-hint';
+      hintEl.textContent = hint;
+      left.appendChild(hintEl);
+    }
     const right = document.createElement('div');
     right.className = 'setting-control';
     right.appendChild(control);
@@ -144,43 +162,47 @@ export class SettingsModal {
     this.bodyEl.appendChild(row);
   }
 
+  private makeSelect<T extends string>(options: Array<[T, string]>, value: T, onChange: (v: T) => void): HTMLSelectElement {
+    const sel = document.createElement('select');
+    sel.className = 'setting-select';
+    for (const [v, label] of options) {
+      const opt = document.createElement('option');
+      opt.value = v;
+      opt.textContent = label;
+      sel.appendChild(opt);
+    }
+    sel.value = value;
+    sel.addEventListener('change', () => onChange(sel.value as T));
+    return sel;
+  }
+
   private renderControlsTab(): void {
-    // Sensitivity scale selector (Valorant vs CS2)
-    const gameSelect = document.createElement('select');
-    gameSelect.className = 'setting-select';
-    gameSelect.innerHTML = `
-      <option value="valorant">Valorant (×1.00)</option>
-      <option value="cs2">CS2 (÷3.18)</option>
-    `;
-    gameSelect.value = this.settings.sensGame;
-    gameSelect.addEventListener('change', () => {
-      const next = gameSelect.value as SensGame;
-      if (next !== this.settings.sensGame) {
-        // Convert existing sensitivity smoothly when switching scales
-        this.settings.sensitivity =
-          next === 'cs2'
-            ? Number((this.settings.sensitivity * 3.18).toFixed(3))
-            : Number((this.settings.sensitivity / 3.18).toFixed(3));
-        this.settings.sensGame = next;
-        this.emit();
-        this.renderTab();
-      }
-    });
-    this.addRow('Sensitivity scale', 'CS2 sens ÷ 3.18 = Valorant sens', gameSelect);
+    // Sensitivity scale (lets players carry over their sens from other games)
+    this.addRow(
+      'Sensitivity scale',
+      null,
+      this.makeSelect<SensGame>(
+        [
+          ['valorant', 'Valorant'],
+          ['cs2', 'CS2'],
+        ],
+        this.settings.sensGame,
+        (next) => {
+          if (next === this.settings.sensGame) return;
+          this.settings.sensitivity =
+            next === 'cs2'
+              ? Number((this.settings.sensitivity * 3.18).toFixed(3))
+              : Number((this.settings.sensitivity / 3.18).toFixed(3));
+          this.settings.sensGame = next;
+          this.emit();
+          this.renderTab();
+        },
+      ),
+    );
 
-    // Sensitivity slider + exact numeric box + live Valorant/CS2 conversion
+    // Sensitivity slider + exact numeric input
     const sensWrap = document.createElement('div');
-    sensWrap.style.display = 'flex';
-    sensWrap.style.flexDirection = 'column';
-    sensWrap.style.alignItems = 'flex-end';
-    sensWrap.style.gap = '4px';
-    sensWrap.style.width = '240px';
-
-    const sensTop = document.createElement('div');
-    sensTop.style.display = 'flex';
-    sensTop.style.alignItems = 'center';
-    sensTop.style.gap = '8px';
-    sensTop.style.width = '100%';
+    sensWrap.className = 'setting-range';
 
     const isCs2 = this.settings.sensGame === 'cs2';
     const sensSlider = document.createElement('input');
@@ -196,131 +218,103 @@ export class SettingsModal {
     sensInput.step = '0.01';
     sensInput.min = '0.02';
     sensInput.max = '12';
-    sensInput.style.width = '72px';
     sensInput.value = String(this.settings.sensitivity);
-
-    const convHint = document.createElement('span');
-    convHint.className = 'setting-hint';
-    const updateConv = (): void => {
-      const other =
-        this.settings.sensGame === 'valorant'
-          ? `Equivalent CS2: ${(this.settings.sensitivity * 3.18).toFixed(2)}`
-          : `Equivalent Valorant: ${(this.settings.sensitivity / 3.18).toFixed(3)}`;
-      convHint.textContent = other;
-    };
-    updateConv();
 
     sensSlider.addEventListener('input', () => {
       const v = Number(sensSlider.value);
       if (Number.isFinite(v) && v > 0) {
         this.settings.sensitivity = v;
         sensInput.value = v.toFixed(2);
-        updateConv();
         this.emit();
       }
     });
-
     sensInput.addEventListener('input', () => {
       const v = Number(sensInput.value);
       if (Number.isFinite(v) && v > 0) {
         this.settings.sensitivity = v;
         sensSlider.value = String(Math.min(Number(sensSlider.max), Math.max(Number(sensSlider.min), v)));
-        updateConv();
         this.emit();
       }
     });
 
-    sensTop.append(sensSlider, sensInput);
-    sensWrap.append(sensTop, convHint);
-    this.addRow('Mouse sensitivity', 'Applied on every raw mouse event', sensWrap);
+    sensWrap.append(sensSlider, sensInput);
+    this.addRow('Sensitivity', null, sensWrap);
 
-    // Scoped / ADS sensitivity multiplier slider
-    const scopedWrap = this.makeRangeControl(
-      Math.round(this.settings.scopedMultiplier * 100),
-      40,
-      150,
-      5,
-      '%',
-      (v) => {
+    this.addRow(
+      'Aim sensitivity',
+      null,
+      this.makeRangeControl(Math.round(this.settings.scopedMultiplier * 100), 40, 150, 5, '%', (v) => {
         this.settings.scopedMultiplier = v / 100;
         this.emit();
-      },
+      }),
     );
-    this.addRow('ADS / scoped sens multiplier', 'Relative sensitivity while aiming down sights', scopedWrap);
 
-    // Crouch mode
-    const crouchSel = document.createElement('select');
-    crouchSel.className = 'setting-select';
-    crouchSel.innerHTML = `<option value="hold">Hold</option><option value="toggle">Toggle</option>`;
-    crouchSel.value = this.settings.crouchMode;
-    crouchSel.addEventListener('change', () => {
-      this.settings.crouchMode = crouchSel.value as HoldOrToggle;
-      this.emit();
-    });
-    this.addRow('Crouch behavior', '110 ms transition; air crouch lifts feet', crouchSel);
-
-    // Lean mode
-    const leanSel = document.createElement('select');
-    leanSel.className = 'setting-select';
-    leanSel.innerHTML = `<option value="hold">Hold</option><option value="toggle">Toggle</option>`;
-    leanSel.value = this.settings.leanMode;
-    leanSel.addEventListener('change', () => {
-      this.settings.leanMode = leanSel.value as HoldOrToggle;
-      this.emit();
-    });
-    this.addRow('Lean / peek behavior (Q/E)', '0.35 m sideways shift + 8° roll', leanSel);
+    const holdToggle: Array<[HoldOrToggle, string]> = [
+      ['hold', 'Hold'],
+      ['toggle', 'Toggle'],
+    ];
+    this.addRow(
+      'Crouch',
+      null,
+      this.makeSelect(holdToggle, this.settings.crouchMode, (v) => {
+        this.settings.crouchMode = v;
+        this.emit();
+      }),
+    );
+    this.addRow(
+      'Lean',
+      null,
+      this.makeSelect(holdToggle, this.settings.leanMode, (v) => {
+        this.settings.leanMode = v;
+        this.emit();
+      }),
+    );
   }
 
   private renderVideoTab(): void {
-    // Horizontal FOV (75..125, default 112)
-    const fovWrap = this.makeRangeControl(this.settings.fov, 75, 125, 1, '°', (v) => {
-      this.settings.fov = v;
-      this.emit();
-    });
-    this.addRow('Horizontal FOV', 'Default 112° (+ dynamic run-speed FOV kick)', fovWrap);
+    this.addRow(
+      'Field of view',
+      null,
+      this.makeRangeControl(this.settings.fov, 75, 125, 1, '°', (v) => {
+        this.settings.fov = v;
+        this.emit();
+      }),
+    );
 
-    // Render scale
-    const scaleWrap = this.makeRangeControl(
-      Math.round(this.settings.renderScale * 100),
-      50,
-      100,
-      5,
-      '%',
-      (v) => {
+    this.addRow(
+      'Render scale',
+      null,
+      this.makeRangeControl(Math.round(this.settings.renderScale * 100), 50, 100, 5, '%', (v) => {
         this.settings.renderScale = v / 100;
         this.emit();
-      },
+      }),
     );
-    this.addRow('Render scale', 'Lower for higher FPS on integrated GPUs', scaleWrap);
 
-    // Shadows
-    const shadowSel = document.createElement('select');
-    shadowSel.className = 'setting-select';
-    shadowSel.innerHTML = `
-      <option value="off">Off</option>
-      <option value="low">Low (1024)</option>
-      <option value="high">High (2048)</option>
-    `;
-    shadowSel.value = this.settings.shadows;
-    shadowSel.addEventListener('change', () => {
-      this.settings.shadows = shadowSel.value as ShadowQuality;
-      this.emit();
-    });
-    this.addRow('Shadow quality', 'Single directional sun shadow map', shadowSel);
+    this.addRow(
+      'Shadows',
+      null,
+      this.makeSelect<ShadowQuality>(
+        [
+          ['off', 'Off'],
+          ['low', 'Low'],
+          ['high', 'High'],
+        ],
+        this.settings.shadows,
+        (v) => {
+          this.settings.shadows = v;
+          this.emit();
+        },
+      ),
+    );
 
-    // Master volume
-    const volWrap = this.makeRangeControl(
-      Math.round(this.settings.masterVolume * 100),
-      0,
-      100,
-      5,
-      '%',
-      (v) => {
+    this.addRow(
+      'Master volume',
+      null,
+      this.makeRangeControl(Math.round(this.settings.masterVolume * 100), 0, 100, 5, '%', (v) => {
         this.settings.masterVolume = v / 100;
         this.emit();
-      },
+      }),
     );
-    this.addRow('Master volume', 'Synthesized Web Audio footsteps & landings', volWrap);
   }
 
   private renderCrosshairTab(): void {
@@ -336,14 +330,13 @@ export class SettingsModal {
     this.addRow('Color', null, colorInput);
 
     this.addRow(
-      'Line length',
+      'Length',
       null,
       this.makeRangeControl(ch.length, 2, 18, 1, 'px', (v) => {
         ch.length = v;
         this.emit();
       }),
     );
-
     this.addRow(
       'Thickness',
       null,
@@ -352,25 +345,22 @@ export class SettingsModal {
         this.emit();
       }),
     );
-
     this.addRow(
-      'Center gap',
+      'Gap',
       null,
       this.makeRangeControl(ch.gap, 0, 14, 1, 'px', (v) => {
         ch.gap = v;
         this.emit();
       }),
     );
-
     this.addRow(
       'Outline',
-      'Dark 1px outline for readability',
+      null,
       this.makeCheckbox(ch.outline, (checked) => {
         ch.outline = checked;
         this.emit();
       }),
     );
-
     this.addRow(
       'Center dot',
       null,
@@ -379,10 +369,9 @@ export class SettingsModal {
         this.emit();
       }),
     );
-
     this.addRow(
       'Movement error',
-      'Expands when moving; closes tight on counter-strafe stop',
+      null,
       this.makeCheckbox(ch.dynamicMovement, (checked) => {
         ch.dynamicMovement = checked;
         this.emit();
@@ -399,7 +388,7 @@ export class SettingsModal {
       btn.addEventListener('click', () => {
         this.callbacks.onCancelKeyCapture();
         btn.classList.add('listening');
-        btn.textContent = 'Press key...';
+        btn.textContent = 'Press a key';
         this.callbacks.onBeginKeyCapture((code) => {
           this.settings.keybinds[action] = code;
           this.emit();
@@ -419,10 +408,7 @@ export class SettingsModal {
     onChange: (v: number) => void,
   ): HTMLElement {
     const wrap = document.createElement('div');
-    wrap.style.display = 'flex';
-    wrap.style.alignItems = 'center';
-    wrap.style.gap = '10px';
-    wrap.style.width = '210px';
+    wrap.className = 'setting-range';
 
     const range = document.createElement('input');
     range.type = 'range';
@@ -432,9 +418,7 @@ export class SettingsModal {
     range.value = String(initial);
 
     const lbl = document.createElement('span');
-    lbl.className = 'tunable-val';
-    lbl.style.minWidth = '48px';
-    lbl.style.textAlign = 'right';
+    lbl.className = 'setting-val';
     lbl.textContent = `${initial}${unit}`;
 
     range.addEventListener('input', () => {
@@ -451,9 +435,10 @@ export class SettingsModal {
     const cb = document.createElement('input');
     cb.type = 'checkbox';
     cb.checked = initial;
-    cb.style.width = '18px';
-    cb.style.height = '18px';
-    cb.style.accentColor = '#3b82f6';
+    cb.style.width = '16px';
+    cb.style.height = '16px';
+    cb.style.accentColor = '#f2f3f5';
+    cb.style.cursor = 'pointer';
     cb.addEventListener('change', () => onChange(cb.checked));
     return cb;
   }

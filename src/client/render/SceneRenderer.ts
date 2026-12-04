@@ -4,7 +4,6 @@ import {
   BeanDummy,
   CameraPose,
   Collider,
-  MapMarker,
   SurfaceType,
   WeaponId,
   World,
@@ -262,47 +261,6 @@ function createSkyDome(): THREE.Mesh {
   return mesh;
 }
 
-function createMarkerSprite(marker: MapMarker): THREE.Sprite {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d')!;
-
-  ctx.fillStyle = 'rgba(13, 18, 28, 0.78)';
-  ctx.beginPath();
-  ctx.roundRect(12, 16, 488, 96, 14);
-  ctx.fill();
-
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#f3f7ff';
-  ctx.font = '700 28px Inter, system-ui, -apple-system, sans-serif';
-  ctx.fillText(marker.title, 256, marker.subtitle ? 48 : 64, 456);
-
-  if (marker.subtitle) {
-    ctx.fillStyle = '#9bb2cc';
-    ctx.font = '500 18px Inter, system-ui, -apple-system, sans-serif';
-    ctx.fillText(marker.subtitle, 256, 86, 456);
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  const mat = new THREE.SpriteMaterial({
-    map: tex,
-    transparent: true,
-    depthTest: true,
-    depthWrite: false,
-  });
-  const sprite = new THREE.Sprite(mat);
-  sprite.position.set(marker.x, marker.y, marker.z);
-  sprite.scale.set(3.4, 0.85, 1);
-  return sprite;
-}
-
 function applyBoxWorldUvs(geo: THREE.BoxGeometry, sx: number, sy: number, sz: number): void {
   const uv = geo.attributes.uv as THREE.BufferAttribute;
   const faceDims: Array<[number, number]> = [
@@ -323,39 +281,21 @@ function applyBoxWorldUvs(geo: THREE.BoxGeometry, sx: number, sy: number, sz: nu
   uv.needsUpdate = true;
 }
 
-function drawDummyHpBadge(ctx: CanvasRenderingContext2D, label: string, hp: number, maxHp: number): void {
+function drawDummyHpBadge(ctx: CanvasRenderingContext2D, _label: string, hp: number, maxHp: number): void {
   const w = ctx.canvas.width;
   const h = ctx.canvas.height;
   ctx.clearRect(0, 0, w, h);
 
-  ctx.fillStyle = 'rgba(13, 18, 28, 0.8)';
-  ctx.beginPath();
-  ctx.roundRect(12, 8, w - 24, h - 16, 10);
-  ctx.fill();
-
-  ctx.fillStyle = '#e2ecf8';
-  ctx.font = '700 22px Inter, system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(`${label}  ·  ${hp} HP`, w / 2, 32);
-
-  // Health bar track
-  const barX = 28;
-  const barY = 52;
-  const barW = w - 56;
-  const barH = 14;
-  ctx.fillStyle = 'rgba(255,255,255,0.14)';
-  ctx.beginPath();
-  ctx.roundRect(barX, barY, barW, barH, 6);
-  ctx.fill();
+  const barW = w * 0.6;
+  const barH = 8;
+  const barX = (w - barW) / 2;
+  const barY = h / 2 - barH / 2;
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+  ctx.fillRect(barX - 2, barY - 2, barW + 4, barH + 4);
 
   const ratio = Math.max(0, Math.min(1, hp / Math.max(1, maxHp)));
-  ctx.fillStyle = ratio > 0.5 ? '#34d399' : ratio > 0.25 ? '#fbbf24' : '#f87171';
-  if (ratio > 0) {
-    ctx.beginPath();
-    ctx.roundRect(barX, barY, barW * ratio, barH, 6);
-    ctx.fill();
-  }
+  ctx.fillStyle = ratio > 0.25 ? '#f2f3f5' : '#ff5a5f';
+  ctx.fillRect(barX, barY, barW * ratio, barH);
 }
 
 function createDummyVisual(dummy: BeanDummy): DummyVisual {
@@ -440,38 +380,26 @@ function drawPlayerNametag(
   const h = ctx.canvas.height;
   ctx.clearRect(0, 0, w, h);
 
-  ctx.fillStyle = 'rgba(11, 16, 26, 0.82)';
-  ctx.beginPath();
-  ctx.roundRect(14, 8, w - 28, showHp ? h - 16 : 46, 10);
-  ctx.fill();
-
-  ctx.strokeStyle = team === 'blue' ? 'rgba(96, 165, 250, 0.7)' : 'rgba(248, 113, 113, 0.7)';
-  ctx.lineWidth = 2.5;
-  ctx.stroke();
-
-  ctx.fillStyle = team === 'blue' ? '#bfdbfe' : '#fecaca';
-  ctx.font = '700 22px Inter, system-ui, sans-serif';
+  // Plain team-colored name with a soft shadow — no boxes
+  ctx.font = '600 24px Inter, system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(name, w / 2, 31, w - 44);
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+  ctx.shadowBlur = 6;
+  ctx.fillStyle = team === 'blue' ? '#4da3ff' : '#ff5a5f';
+  ctx.fillText(name, w / 2, 28, w - 24);
+  ctx.shadowBlur = 0;
 
   if (showHp) {
-    const barX = 30;
+    const barW = w * 0.5;
+    const barH = 5;
+    const barX = (w - barW) / 2;
     const barY = 50;
-    const barW = w - 60;
-    const barH = 11;
-    ctx.fillStyle = 'rgba(255,255,255,0.16)';
-    ctx.beginPath();
-    ctx.roundRect(barX, barY, barW, barH, 5);
-    ctx.fill();
-
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    ctx.fillRect(barX - 1, barY - 1, barW + 2, barH + 2);
     const ratio = Math.max(0, Math.min(1, hp / 100));
-    ctx.fillStyle = ratio > 0.5 ? '#34d399' : ratio > 0.25 ? '#fbbf24' : '#f87171';
-    if (ratio > 0) {
-      ctx.beginPath();
-      ctx.roundRect(barX, barY, barW * ratio, barH, 5);
-      ctx.fill();
-    }
+    ctx.fillStyle = ratio > 0.25 ? '#f2f3f5' : '#ff5a5f';
+    ctx.fillRect(barX, barY, barW * ratio, barH);
   }
 }
 
@@ -850,9 +778,6 @@ export class SceneRenderer {
     emitMerged(floorBuckets, false);
     emitMerged(buckets, true);
 
-    for (const m of world.markers) {
-      this.worldGroup.add(createMarkerSprite(m));
-    }
   }
 
   setDummiesVisible(visible: boolean): void {
@@ -976,9 +901,8 @@ export class SceneRenderer {
         vis.tagSprite.material.opacity = hasLos ? 0.95 : 0.45;
         vis.tagSprite.material.depthTest = hasLos;
       } else {
-        vis.tagSprite.visible = hasLos && dist <= 40;
-        vis.tagSprite.material.opacity = 0.92;
-        vis.tagSprite.material.depthTest = true;
+        // No enemy nametags — enemies are read from the world, not the UI
+        vis.tagSprite.visible = false;
       }
 
       // Scale nametag gently with distance so it stays legible

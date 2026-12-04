@@ -1,11 +1,10 @@
 import { HitZone, MeleeKind, MovementTunables, PlayerState, WEAPONS, WeaponId, WeaponState, len2 } from '../../sim';
-import { KillFeedEvent, TeamId } from '../../net/protocol';
-import { APP_BUILD_LABEL, APP_VERSION } from '../../version';
+import { KillFeedEvent, RosterEntry, TeamId } from '../../net/protocol';
+import { APP_VERSION } from '../../version';
 import { NetStatusSnapshot } from '../net/NetClient';
 import { ClientSettings, formatKeyCode, sanitizePlayerName } from '../settings';
 
 export type MapId = 'tactical' | 'gym';
-export type SpawnSide = 'red' | 'blue';
 
 export interface DeathInfo {
   killerName: string;
@@ -26,13 +25,9 @@ interface HitDirEntry {
 }
 
 export interface HudCallbacks {
-  onResume: () => void;
-  onPlayFullscreen: () => void;
+  onPlay: () => void;
   onOpenSettings: () => void;
-  onOpenTunables: () => void;
-  onResetSpawn: () => void;
   onSelectMap: (mapId: MapId) => void;
-  onSelectSpawnSide: (side: SpawnSide) => void;
   onChangePlayerName: (name: string) => void;
   onHostRoom: () => void;
   onJoinRoom: (code: string) => void;
@@ -40,719 +35,469 @@ export interface HudCallbacks {
   onSwapTeam: () => void;
 }
 
+const MAP_LABELS: Record<MapId, string> = {
+  tactical: 'Arena',
+  gym: 'Range',
+};
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = ''): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
+}
+
+function weaponLabel(weapon: WeaponId, meleeKind?: MeleeKind): string {
+  if (meleeKind === 'bonk') return 'MELEE';
+  if (meleeKind) return WEAPONS.knife.name;
+  return WEAPONS[weapon].name;
+}
+
 export class Hud {
+  // Crosshair & hit feedback
   private readonly crosshairEl: HTMLDivElement;
   private readonly chTop: HTMLDivElement;
   private readonly chBottom: HTMLDivElement;
   private readonly chLeft: HTMLDivElement;
   private readonly chRight: HTMLDivElement;
   private readonly chDot: HTMLDivElement;
-
   private readonly hitmarkerEl: HTMLDivElement;
-  private readonly damageLayerEl: HTMLDivElement;
   private readonly damageVignetteEl: HTMLDivElement;
   private readonly hitDirLayerEl: HTMLDivElement;
-  private readonly netBadgeEl: HTMLDivElement;
-  private readonly killFeedEl: HTMLDivElement;
 
-  // Rich Death Screen overlay
-  private readonly deathOverlayEl: HTMLDivElement;
-  private readonly deathKillerEl: HTMLDivElement;
-  private readonly deathMetaEl: HTMLDivElement;
-  private readonly deathTimerEl: HTMLDivElement;
-  private readonly deathBarFillEl: HTMLDivElement;
-
+  // In-game HUD
+  private readonly hudEl: HTMLDivElement;
+  private readonly healthEl: HTMLDivElement;
+  private readonly healthLabelEl: HTMLDivElement;
   private readonly healthValEl: HTMLDivElement;
   private readonly healthFillEl: HTMLDivElement;
-  private readonly healthTeamLblEl: HTMLDivElement;
-
-  private readonly speedValEl: HTMLDivElement;
-  private readonly stanceValEl: HTMLDivElement;
-  private readonly surfaceValEl: HTMLDivElement;
-  private readonly accuracyPillEl: HTMLDivElement;
-  private readonly counterStrafeToastEl: HTMLDivElement;
-
   private readonly weaponNameEl: HTMLDivElement;
-  private readonly slot1El: HTMLSpanElement;
-  private readonly slot2El: HTMLSpanElement;
-  private readonly slot3El: HTMLSpanElement;
+  private readonly slotEls: Record<WeaponId, HTMLSpanElement>;
+  private readonly ammoRowEl: HTMLDivElement;
   private readonly ammoMagEl: HTMLSpanElement;
   private readonly ammoResEl: HTMLSpanElement;
+  private readonly reloadHintEl: HTMLDivElement;
   private readonly reloadTrackEl: HTMLDivElement;
   private readonly reloadFillEl: HTMLDivElement;
+  private readonly scoreEl: HTMLDivElement;
+  private readonly scoreRedEl: HTMLSpanElement;
+  private readonly scoreBlueEl: HTMLSpanElement;
+  private readonly pingWarnEl: HTMLDivElement;
+  private readonly killFeedEl: HTMLDivElement;
 
-  private readonly pauseOverlayEl: HTMLDivElement;
-  private readonly controlsSummaryEl: HTMLDivElement;
-  private readonly mapSelectEl: HTMLSelectElement;
-  private readonly sideSelectEl: HTMLSelectElement;
+  // Death screen
+  private readonly deathOverlayEl: HTMLDivElement;
+  private readonly deathKillerEl: HTMLSpanElement;
+  private readonly deathMetaEl: HTMLDivElement;
+  private readonly deathTimerEl: HTMLDivElement;
 
-  // Multiplayer Lobby controls
-  private readonly mpStatusEl: HTMLDivElement;
-  private readonly mpNameInput: HTMLInputElement;
-  private readonly mpCodeInput: HTMLInputElement;
-  private readonly mpHostBtn: HTMLButtonElement;
-  private readonly mpJoinBtn: HTMLButtonElement;
-  private readonly mpRoomBarEl: HTMLDivElement;
-  private readonly mpRoomCodeEl: HTMLSpanElement;
-  private readonly mpCopyBtn: HTMLButtonElement;
-  private readonly mpRosterEl: HTMLDivElement;
-  private readonly mpJoinRowEl: HTMLDivElement;
+  // Scoreboard (hold Tab)
+  private readonly scoreboardEl: HTMLDivElement;
+  private readonly scoreboardBodyEl: HTMLDivElement;
+  private readonly scoreboardCodeEl: HTMLSpanElement;
+
+  // Menu
+  private readonly menuEl: HTMLDivElement;
+  private readonly playBtn: HTMLButtonElement;
+  private readonly nameInput: HTMLInputElement;
+  private readonly mapRowEl: HTMLDivElement;
+  private readonly mapButtons = new Map<MapId, HTMLButtonElement>();
+  private readonly lobbyEl: HTMLDivElement;
+  private readonly roomEl: HTMLDivElement;
+  private readonly roomCodeEl: HTMLSpanElement;
+  private readonly copyBtn: HTMLButtonElement;
+  private readonly rosterEl: HTMLDivElement;
+  private readonly hostBtn: HTMLButtonElement;
+  private readonly joinBtn: HTMLButtonElement;
+  private readonly codeInput: HTMLInputElement;
+  private readonly statusEl: HTMLDivElement;
+  private readonly controlsEl: HTMLDivElement;
 
   private settings: ClientSettings;
+  private started = false;
+  private paused = true;
+  private scoreboardHeld = false;
+  private inRoom = false;
+  private localPlayerId = 1;
+  private roomCode: string | null = null;
+  private roster: RosterEntry[] = [];
 
-  private prevVelX = 0;
-  private prevVelZ = 0;
-  private brakingStartMs: number | null = null;
-  private toastHideTimer: number | null = null;
   private hitmarkerHideTimer: number | null = null;
-
-  // Combat feedback state
   private damageFlashAlpha = 0;
   private readonly hitDirs: HitDirEntry[] = [];
   private deathTimerRemaining = 0;
-  private deathTimerTotal = 3.0;
 
-  constructor(
-    root: HTMLElement,
-    settings: ClientSettings,
-    initialMap: MapId,
-    initialSide: SpawnSide,
-    callbacks: HudCallbacks,
-  ) {
+  constructor(root: HTMLElement, settings: ClientSettings, initialMap: MapId, callbacks: HudCallbacks) {
     this.settings = settings;
 
-    // Crosshair
-    this.crosshairEl = document.createElement('div');
-    this.crosshairEl.className = 'crosshair';
-    this.chTop = this.makeChPart('ch-line');
-    this.chBottom = this.makeChPart('ch-line');
-    this.chLeft = this.makeChPart('ch-line');
-    this.chRight = this.makeChPart('ch-line');
-    this.chDot = this.makeChPart('ch-dot');
+    // ---------------------------------------------------------------------
+    // Crosshair & hit feedback
+    // ---------------------------------------------------------------------
+    this.crosshairEl = el('div', 'crosshair');
+    this.chTop = el('div', 'ch-line');
+    this.chBottom = el('div', 'ch-line');
+    this.chLeft = el('div', 'ch-line');
+    this.chRight = el('div', 'ch-line');
+    this.chDot = el('div', 'ch-dot');
     this.crosshairEl.append(this.chTop, this.chBottom, this.chLeft, this.chRight, this.chDot);
 
-    // Hitmarker
-    this.hitmarkerEl = document.createElement('div');
-    this.hitmarkerEl.className = 'hitmarker';
-    this.hitmarkerEl.innerHTML = `
-      <span class="hm-tick hm-tl"></span>
-      <span class="hm-tick hm-tr"></span>
-      <span class="hm-tick hm-bl"></span>
-      <span class="hm-tick hm-br"></span>
-    `;
+    this.hitmarkerEl = el('div', 'hitmarker');
+    for (const pos of ['tl', 'tr', 'bl', 'br']) {
+      this.hitmarkerEl.appendChild(el('span', `hm-tick hm-${pos}`));
+    }
 
-    // Damage numbers, directional hit arcs & red edge vignette
-    this.damageLayerEl = document.createElement('div');
-    this.damageLayerEl.className = 'damage-layer';
+    this.damageVignetteEl = el('div', 'damage-vignette');
+    this.hitDirLayerEl = el('div', 'hit-dir-layer');
 
-    this.damageVignetteEl = document.createElement('div');
-    this.damageVignetteEl.className = 'damage-vignette';
+    // ---------------------------------------------------------------------
+    // In-game HUD
+    // ---------------------------------------------------------------------
+    this.hudEl = el('div', 'hud');
 
-    this.hitDirLayerEl = document.createElement('div');
-    this.hitDirLayerEl.className = 'hit-dir-layer';
+    // Health — bottom left
+    this.healthEl = el('div', 'hud-health');
+    this.healthLabelEl = el('div', 'hud-kicker', 'HP');
+    this.healthValEl = el('div', 'hud-health-val', '100');
+    const healthTrack = el('div', 'hud-bar');
+    this.healthFillEl = el('div', 'hud-bar-fill');
+    healthTrack.appendChild(this.healthFillEl);
+    this.healthEl.append(this.healthLabelEl, this.healthValEl, healthTrack);
 
-    // Top-left version watermark + live net/ping badge
-    const versionEl = document.createElement('div');
-    versionEl.className = 'hud-version';
-    versionEl.textContent = `BSGO ${APP_VERSION}`;
-
-    this.netBadgeEl = document.createElement('div');
-    this.netBadgeEl.className = 'hud-net-badge hidden';
-
-    // Top-right hotkey hints + kill feed
-    const corners = document.createElement('div');
-    corners.className = 'hud-corners';
-    corners.innerHTML = `
-      <span><span class="hud-key">V</span>Bonk</span>
-      <span><span class="hud-key">F3</span>Perf</span>
-      <span><span class="hud-key">F4</span>Tunables</span>
-      <span><span class="hud-key">ESC</span>Menu</span>
-    `;
-
-    this.killFeedEl = document.createElement('div');
-    this.killFeedEl.className = 'hud-killfeed';
-
-    // Rich Death Overlay Card
-    this.deathOverlayEl = document.createElement('div');
-    this.deathOverlayEl.className = 'death-overlay hidden';
-    const deathCard = document.createElement('div');
-    deathCard.className = 'death-card';
-    const deathKicker = document.createElement('div');
-    deathKicker.className = 'death-kicker';
-    deathKicker.textContent = 'ELIMINATED BY';
-    this.deathKillerEl = document.createElement('div');
-    this.deathKillerEl.className = 'death-killer';
-    this.deathKillerEl.textContent = 'ENEMY';
-    this.deathMetaEl = document.createElement('div');
-    this.deathMetaEl.className = 'death-meta';
-    this.deathMetaEl.textContent = 'AK-VANDAL';
-    this.deathTimerEl = document.createElement('div');
-    this.deathTimerEl.className = 'death-timer-label';
-    this.deathTimerEl.textContent = 'Respawning in 3.0s';
-    const deathBarTrack = document.createElement('div');
-    deathBarTrack.className = 'death-bar-track';
-    this.deathBarFillEl = document.createElement('div');
-    this.deathBarFillEl.className = 'death-bar-fill';
-    deathBarTrack.appendChild(this.deathBarFillEl);
-    deathCard.append(deathKicker, this.deathKillerEl, this.deathMetaEl, this.deathTimerEl, deathBarTrack);
-    this.deathOverlayEl.appendChild(deathCard);
-
-    // Counter-strafe stop-time toast
-    this.counterStrafeToastEl = document.createElement('div');
-    this.counterStrafeToastEl.className = 'counter-strafe-toast';
-
-    // Bottom-left Health Card
-    const healthCard = document.createElement('div');
-    healthCard.className = 'hud-health';
-    const hTop = document.createElement('div');
-    hTop.className = 'hud-health-top';
-    this.healthTeamLblEl = document.createElement('div');
-    this.healthTeamLblEl.className = 'hud-health-lbl';
-    this.healthTeamLblEl.textContent = 'HEALTH';
-    this.healthValEl = document.createElement('div');
-    this.healthValEl.className = 'hud-health-val';
-    this.healthValEl.textContent = '100';
-    hTop.append(this.healthTeamLblEl, this.healthValEl);
-
-    const hTrack = document.createElement('div');
-    hTrack.className = 'hud-health-track';
-    this.healthFillEl = document.createElement('div');
-    this.healthFillEl.className = 'hud-health-fill';
-    hTrack.appendChild(this.healthFillEl);
-    healthCard.append(hTop, hTrack);
-
-    // Bottom-center movement telemetry strip
-    const bottom = document.createElement('div');
-    bottom.className = 'hud-bottom';
-
-    const speedMetric = document.createElement('div');
-    speedMetric.className = 'hud-metric';
-    this.speedValEl = document.createElement('div');
-    this.speedValEl.className = 'hud-metric-val';
-    this.speedValEl.textContent = '0.00';
-    const speedLbl = document.createElement('div');
-    speedLbl.className = 'hud-metric-lbl';
-    speedLbl.textContent = 'm/s';
-    speedMetric.append(this.speedValEl, speedLbl);
-
-    const stanceMetric = document.createElement('div');
-    stanceMetric.className = 'hud-metric';
-    this.stanceValEl = document.createElement('div');
-    this.stanceValEl.className = 'hud-metric-val';
-    this.stanceValEl.style.fontSize = '14px';
-    this.stanceValEl.textContent = 'STAND';
-    const stanceLbl = document.createElement('div');
-    stanceLbl.className = 'hud-metric-lbl';
-    stanceLbl.textContent = 'stance';
-    stanceMetric.append(this.stanceValEl, stanceLbl);
-
-    const surfaceMetric = document.createElement('div');
-    surfaceMetric.className = 'hud-metric';
-    this.surfaceValEl = document.createElement('div');
-    this.surfaceValEl.className = 'hud-metric-val';
-    this.surfaceValEl.style.fontSize = '14px';
-    this.surfaceValEl.textContent = 'CONCRETE';
-    const surfaceLbl = document.createElement('div');
-    surfaceLbl.className = 'hud-metric-lbl';
-    surfaceLbl.textContent = 'surface';
-    surfaceMetric.append(this.surfaceValEl, surfaceLbl);
-
-    this.accuracyPillEl = document.createElement('div');
-    this.accuracyPillEl.className = 'hud-pill accurate';
-    this.accuracyPillEl.textContent = 'ACCURATE';
-
-    const div1 = document.createElement('div');
-    div1.className = 'hud-divider';
-    const div2 = document.createElement('div');
-    div2.className = 'hud-divider';
-    const div3 = document.createElement('div');
-    div3.className = 'hud-divider';
-
-    bottom.append(speedMetric, div1, this.accuracyPillEl, div2, stanceMetric, div3, surfaceMetric);
-
-    // Bottom-right Weapon & Ammo card (1: Rifle, 2: Pistol, 3: Knife)
-    const weaponCard = document.createElement('div');
-    weaponCard.className = 'hud-weapon';
-
-    const wTop = document.createElement('div');
-    wTop.className = 'hud-weapon-top';
-    this.weaponNameEl = document.createElement('div');
-    this.weaponNameEl.className = 'hud-weapon-name';
-    this.weaponNameEl.textContent = 'AK-VANDAL';
-
-    const slots = document.createElement('div');
-    slots.className = 'hud-weapon-slots';
-    this.slot1El = document.createElement('span');
-    this.slot1El.className = 'hud-slot active';
-    this.slot1El.textContent = '1';
-    this.slot2El = document.createElement('span');
-    this.slot2El.className = 'hud-slot';
-    this.slot2El.textContent = '2';
-    this.slot3El = document.createElement('span');
-    this.slot3El.className = 'hud-slot';
-    this.slot3El.textContent = '3';
-    slots.append(this.slot1El, this.slot2El, this.slot3El);
-    wTop.append(this.weaponNameEl, slots);
-
-    const ammoRow = document.createElement('div');
-    ammoRow.className = 'hud-ammo-row';
-    this.ammoMagEl = document.createElement('span');
-    this.ammoMagEl.className = 'hud-ammo-mag';
-    this.ammoMagEl.textContent = '30';
-    this.ammoResEl = document.createElement('span');
-    this.ammoResEl.className = 'hud-ammo-reserve';
-    this.ammoResEl.textContent = '/ 90';
-    ammoRow.append(this.ammoMagEl, this.ammoResEl);
-
-    this.reloadTrackEl = document.createElement('div');
-    this.reloadTrackEl.className = 'hud-reload-track';
-    this.reloadFillEl = document.createElement('div');
-    this.reloadFillEl.className = 'hud-reload-fill';
+    // Weapon & ammo — bottom right
+    const weaponEl = el('div', 'hud-weapon');
+    const weaponHead = el('div', 'hud-weapon-head');
+    this.weaponNameEl = el('div', 'hud-kicker');
+    const slotsEl = el('div', 'hud-slots');
+    this.slotEls = {
+      rifle: el('span', 'hud-slot', '1'),
+      pistol: el('span', 'hud-slot', '2'),
+      knife: el('span', 'hud-slot', '3'),
+    };
+    slotsEl.append(this.slotEls.rifle, this.slotEls.pistol, this.slotEls.knife);
+    weaponHead.append(this.weaponNameEl, slotsEl);
+    this.ammoRowEl = el('div', 'hud-ammo');
+    this.ammoMagEl = el('span', 'hud-ammo-mag', '30');
+    this.ammoResEl = el('span', 'hud-ammo-res', '90');
+    this.ammoRowEl.append(this.ammoMagEl, this.ammoResEl);
+    this.reloadHintEl = el('div', 'hud-reload-hint');
+    this.reloadTrackEl = el('div', 'hud-bar hud-reload');
+    this.reloadFillEl = el('div', 'hud-bar-fill');
     this.reloadTrackEl.appendChild(this.reloadFillEl);
+    weaponEl.append(weaponHead, this.ammoRowEl, this.reloadTrackEl, this.reloadHintEl);
 
-    weaponCard.append(wTop, ammoRow, this.reloadTrackEl);
+    // Team score — top center (rooms only)
+    this.scoreEl = el('div', 'hud-score hidden');
+    this.scoreRedEl = el('span', 'score-red', '0');
+    this.scoreBlueEl = el('span', 'score-blue', '0');
+    this.scoreEl.append(this.scoreRedEl, el('span', 'score-sep'), this.scoreBlueEl);
 
-    // Pause / Lobby overlay
-    this.pauseOverlayEl = document.createElement('div');
-    this.pauseOverlayEl.className = 'pause-overlay';
+    // Connection warning — top left, only when ping is bad
+    this.pingWarnEl = el('div', 'hud-ping hidden');
 
-    const card = document.createElement('div');
-    card.className = 'pause-card';
-    card.innerHTML = `
-      <div class="pause-badge">${APP_VERSION} · ${APP_BUILD_LABEL}</div>
-      <h1 class="pause-title">BSGO — Bean FPS</h1>
-      <p class="pause-sub">
-        Fast 64 Hz movement, wider 112° FOV, 3-lane Tactical Arena, AK-Vandal, Glock-17,
-        Knife (3), Quick Melee Bonk (V), and direct WebRTC multiplayer rooms.
-      </p>
-    `;
+    // Kill feed — top right
+    this.killFeedEl = el('div', 'hud-killfeed');
 
-    // =========================================================================
-    // Multiplayer Room Panel
-    // =========================================================================
-    const mpPanel = document.createElement('div');
-    mpPanel.className = 'mp-panel';
+    this.hudEl.append(this.healthEl, weaponEl, this.scoreEl, this.pingWarnEl, this.killFeedEl);
 
-    const mpHeader = document.createElement('div');
-    mpHeader.className = 'mp-header';
-    const mpTitle = document.createElement('span');
-    mpTitle.className = 'mp-title';
-    mpTitle.textContent = 'Multiplayer · WebRTC P2P';
-    this.mpStatusEl = document.createElement('div');
-    this.mpStatusEl.className = 'mp-status';
-    this.mpStatusEl.textContent = 'Solo Sandbox';
-    mpHeader.append(mpTitle, this.mpStatusEl);
+    // ---------------------------------------------------------------------
+    // Death screen
+    // ---------------------------------------------------------------------
+    this.deathOverlayEl = el('div', 'death hidden');
+    const deathInner = el('div', 'death-inner');
+    const deathTitle = el('div', 'death-title');
+    deathTitle.append(document.createTextNode('Killed by '));
+    this.deathKillerEl = el('span', 'death-killer');
+    deathTitle.appendChild(this.deathKillerEl);
+    this.deathMetaEl = el('div', 'death-meta');
+    this.deathTimerEl = el('div', 'death-timer');
+    deathInner.append(deathTitle, this.deathMetaEl, this.deathTimerEl);
+    this.deathOverlayEl.appendChild(deathInner);
 
-    const nameRow = document.createElement('div');
-    nameRow.className = 'mp-row';
-    this.mpNameInput = document.createElement('input');
-    this.mpNameInput.type = 'text';
-    this.mpNameInput.maxLength = 16;
-    this.mpNameInput.placeholder = 'Your player name';
-    this.mpNameInput.className = 'mp-input';
-    this.mpNameInput.value = settings.playerName;
-    this.mpNameInput.addEventListener('change', () => {
-      const clean = sanitizePlayerName(this.mpNameInput.value);
-      this.mpNameInput.value = clean;
+    // ---------------------------------------------------------------------
+    // Scoreboard
+    // ---------------------------------------------------------------------
+    this.scoreboardEl = el('div', 'scoreboard hidden');
+    const sbHead = el('div', 'sb-head');
+    sbHead.append(el('span', 'sb-title', 'Scoreboard'));
+    this.scoreboardCodeEl = el('span', 'sb-code');
+    sbHead.appendChild(this.scoreboardCodeEl);
+    this.scoreboardBodyEl = el('div', 'sb-body');
+    this.scoreboardEl.append(sbHead, this.scoreboardBodyEl);
+
+    // ---------------------------------------------------------------------
+    // Menu
+    // ---------------------------------------------------------------------
+    this.menuEl = el('div', 'menu');
+    const panel = el('div', 'menu-panel');
+
+    const brand = el('h1', 'menu-brand', 'BSGO');
+
+    // Name
+    this.nameInput = el('input', 'field');
+    this.nameInput.type = 'text';
+    this.nameInput.maxLength = 16;
+    this.nameInput.placeholder = 'Name';
+    this.nameInput.spellcheck = false;
+    this.nameInput.value = settings.playerName;
+    const commitName = (): void => {
+      const clean = sanitizePlayerName(this.nameInput.value);
+      this.nameInput.value = clean;
       callbacks.onChangePlayerName(clean);
+    };
+    this.nameInput.addEventListener('change', commitName);
+
+    // Play / Resume
+    this.playBtn = el('button', 'btn btn-primary btn-lg', 'Play');
+    this.playBtn.addEventListener('click', () => {
+      commitName();
+      callbacks.onPlay();
     });
 
-    this.mpHostBtn = document.createElement('button');
-    this.mpHostBtn.className = 'btn mp-btn-sm';
-    this.mpHostBtn.textContent = 'Host Room';
-    this.mpHostBtn.addEventListener('click', () => {
-      const clean = sanitizePlayerName(this.mpNameInput.value);
-      this.mpNameInput.value = clean;
-      callbacks.onChangePlayerName(clean);
+    // Map selector (solo + host only)
+    this.mapRowEl = el('div', 'segmented');
+    for (const id of Object.keys(MAP_LABELS) as MapId[]) {
+      const b = el('button', 'seg', MAP_LABELS[id]);
+      b.addEventListener('click', () => callbacks.onSelectMap(id));
+      this.mapButtons.set(id, b);
+      this.mapRowEl.appendChild(b);
+    }
+    this.setMapSelection(initialMap);
+
+    // Lobby: host / join (shown when not in a room)
+    this.lobbyEl = el('div', 'menu-section');
+    this.hostBtn = el('button', 'btn', 'Host game');
+    this.hostBtn.addEventListener('click', () => {
+      commitName();
       callbacks.onHostRoom();
     });
-    nameRow.append(this.mpNameInput, this.mpHostBtn);
-
-    // Join row (hidden once connected)
-    this.mpJoinRowEl = document.createElement('div');
-    this.mpJoinRowEl.className = 'mp-row';
-    this.mpJoinRowEl.style.marginBottom = '0';
-
+    const joinRow = el('div', 'join-row');
+    this.codeInput = el('input', 'field field-code');
+    this.codeInput.type = 'text';
+    this.codeInput.maxLength = 6;
+    this.codeInput.placeholder = 'Code';
+    this.codeInput.spellcheck = false;
     const urlRoomCode = new URLSearchParams(window.location.search).get('room') ?? '';
-    this.mpCodeInput = document.createElement('input');
-    this.mpCodeInput.type = 'text';
-    this.mpCodeInput.maxLength = 6;
-    this.mpCodeInput.placeholder = 'ROOM CODE';
-    this.mpCodeInput.className = 'mp-input mp-code-input';
-    this.mpCodeInput.value = urlRoomCode.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
-    this.mpCodeInput.addEventListener('input', () => {
-      this.mpCodeInput.value = this.mpCodeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+    this.codeInput.value = urlRoomCode.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+    this.codeInput.addEventListener('input', () => {
+      this.codeInput.value = this.codeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
     });
-
-    this.mpJoinBtn = document.createElement('button');
-    this.mpJoinBtn.className = 'btn mp-btn-sm';
-    this.mpJoinBtn.textContent = 'Join Room';
-    this.mpJoinBtn.addEventListener('click', () => {
-      const clean = sanitizePlayerName(this.mpNameInput.value);
-      this.mpNameInput.value = clean;
-      callbacks.onChangePlayerName(clean);
-      callbacks.onJoinRoom(this.mpCodeInput.value);
+    this.codeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') this.joinBtn.click();
     });
-    this.mpJoinRowEl.append(this.mpCodeInput, this.mpJoinBtn);
+    this.joinBtn = el('button', 'btn', 'Join');
+    this.joinBtn.addEventListener('click', () => {
+      commitName();
+      callbacks.onJoinRoom(this.codeInput.value);
+    });
+    joinRow.append(this.codeInput, this.joinBtn);
+    this.lobbyEl.append(el('div', 'menu-label', 'Multiplayer'), this.hostBtn, joinRow);
 
-    // Active room bar (shown when hosting or joined)
-    this.mpRoomBarEl = document.createElement('div');
-    this.mpRoomBarEl.className = 'mp-room-bar';
-    this.mpRoomBarEl.style.display = 'none';
-
-    this.mpRoomCodeEl = document.createElement('span');
-    this.mpRoomCodeEl.className = 'mp-room-code';
-    this.mpRoomCodeEl.textContent = '------';
-
-    const roomBtns = document.createElement('div');
-    roomBtns.style.display = 'flex';
-    roomBtns.style.gap = '6px';
-
-    this.mpCopyBtn = document.createElement('button');
-    this.mpCopyBtn.className = 'btn mp-btn-sm';
-    this.mpCopyBtn.textContent = 'Copy Invite';
-    this.mpCopyBtn.addEventListener('click', () => {
-      const code = this.mpRoomCodeEl.textContent ?? '';
-      const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${code}`;
-      void navigator.clipboard?.writeText(inviteUrl).then(() => {
-        this.mpCopyBtn.textContent = 'Copied!';
+    // Room (shown when hosting or joined)
+    this.roomEl = el('div', 'menu-section hidden');
+    const roomHead = el('div', 'room-head');
+    const roomCodeWrap = el('div', 'room-code-wrap');
+    roomCodeWrap.append(el('span', 'menu-label', 'Room'));
+    this.roomCodeEl = el('span', 'room-code', '------');
+    roomCodeWrap.appendChild(this.roomCodeEl);
+    this.copyBtn = el('button', 'btn btn-sm', 'Copy invite');
+    this.copyBtn.addEventListener('click', () => {
+      if (!this.roomCode) return;
+      const url = `${window.location.origin}${window.location.pathname}?room=${this.roomCode}`;
+      void navigator.clipboard?.writeText(url).then(() => {
+        this.copyBtn.textContent = 'Copied';
         window.setTimeout(() => {
-          this.mpCopyBtn.textContent = 'Copy Invite';
+          this.copyBtn.textContent = 'Copy invite';
         }, 1400);
       });
     });
-
-    const swapTeamBtn = document.createElement('button');
-    swapTeamBtn.className = 'btn mp-btn-sm';
-    swapTeamBtn.textContent = 'Swap Team';
-    swapTeamBtn.addEventListener('click', callbacks.onSwapTeam);
-
-    const leaveBtn = document.createElement('button');
-    leaveBtn.className = 'btn mp-btn-sm';
-    leaveBtn.textContent = 'Leave';
+    roomHead.append(roomCodeWrap, this.copyBtn);
+    this.rosterEl = el('div', 'roster');
+    const roomActions = el('div', 'btn-pair');
+    const swapBtn = el('button', 'btn btn-sm', 'Switch team');
+    swapBtn.addEventListener('click', callbacks.onSwapTeam);
+    const leaveBtn = el('button', 'btn btn-sm btn-danger', 'Leave');
     leaveBtn.addEventListener('click', callbacks.onLeaveRoom);
+    roomActions.append(swapBtn, leaveBtn);
+    this.roomEl.append(roomHead, this.rosterEl, roomActions);
 
-    roomBtns.append(this.mpCopyBtn, swapTeamBtn, leaveBtn);
-    this.mpRoomBarEl.append(this.mpRoomCodeEl, roomBtns);
+    this.statusEl = el('div', 'menu-status');
 
-    this.mpRosterEl = document.createElement('div');
-    this.mpRosterEl.className = 'mp-roster';
-
-    mpPanel.append(mpHeader, nameRow, this.mpJoinRowEl, this.mpRoomBarEl, this.mpRosterEl);
-
-    // Map & Spawn Side selectors
-    const mapRow = document.createElement('div');
-    mapRow.className = 'btn-row';
-    mapRow.style.marginBottom = '12px';
-
-    this.mapSelectEl = document.createElement('select');
-    this.mapSelectEl.className = 'setting-select';
-    this.mapSelectEl.style.padding = '8px 10px';
-    this.mapSelectEl.innerHTML = `
-      <option value="tactical">Map: Tactical Arena (3-Lane)</option>
-      <option value="gym">Map: Movement Gym &amp; Range</option>
-    `;
-    this.mapSelectEl.value = initialMap;
-    this.mapSelectEl.addEventListener('change', () => {
-      callbacks.onSelectMap(this.mapSelectEl.value as MapId);
-    });
-
-    this.sideSelectEl = document.createElement('select');
-    this.sideSelectEl.className = 'setting-select';
-    this.sideSelectEl.style.padding = '8px 10px';
-    this.sideSelectEl.innerHTML = `
-      <option value="red">Spawn: Red Side (South)</option>
-      <option value="blue">Spawn: Blue Side (North)</option>
-    `;
-    this.sideSelectEl.value = initialSide;
-    this.sideSelectEl.addEventListener('change', () => {
-      callbacks.onSelectSpawnSide(this.sideSelectEl.value as SpawnSide);
-    });
-
-    mapRow.append(this.mapSelectEl, this.sideSelectEl);
-
-    const actions = document.createElement('div');
-    actions.className = 'pause-actions';
-
-    const fullscreenBtn = document.createElement('button');
-    fullscreenBtn.className = 'btn btn-primary';
-    fullscreenBtn.textContent = 'Play Fullscreen (Locks Browser Shortcuts)';
-    fullscreenBtn.addEventListener('click', callbacks.onPlayFullscreen);
-
-    const resumeBtn = document.createElement('button');
-    resumeBtn.className = 'btn';
-    resumeBtn.textContent = 'Play Windowed (Lock Mouse)';
-    resumeBtn.addEventListener('click', callbacks.onResume);
-
-    const row = document.createElement('div');
-    row.className = 'btn-row';
-
-    const settingsBtn = document.createElement('button');
-    settingsBtn.className = 'btn';
-    settingsBtn.textContent = 'Settings & Keybinds';
+    // Footer
+    const footer = el('div', 'menu-footer');
+    const settingsBtn = el('button', 'btn btn-ghost', 'Settings');
     settingsBtn.addEventListener('click', callbacks.onOpenSettings);
+    footer.append(settingsBtn);
 
-    const tunablesBtn = document.createElement('button');
-    tunablesBtn.className = 'btn';
-    tunablesBtn.textContent = 'Live Tunables (F4)';
-    tunablesBtn.addEventListener('click', callbacks.onOpenTunables);
+    panel.append(brand, this.nameInput, this.playBtn, this.mapRowEl, this.lobbyEl, this.roomEl, this.statusEl, footer);
 
-    row.append(settingsBtn, tunablesBtn);
+    this.controlsEl = el('div', 'menu-controls');
+    const version = el('div', 'menu-version', APP_VERSION);
 
-    const resetBtn = document.createElement('button');
-    resetBtn.className = 'btn';
-    resetBtn.textContent = 'Reset to Spawn';
-    resetBtn.addEventListener('click', () => {
-      callbacks.onResetSpawn();
-      callbacks.onResume();
-    });
-
-    actions.append(fullscreenBtn, resumeBtn, row, resetBtn);
-
-    this.controlsSummaryEl = document.createElement('div');
-    this.controlsSummaryEl.className = 'controls-summary';
-
-    card.append(mpPanel, mapRow, actions, this.controlsSummaryEl);
-    this.pauseOverlayEl.appendChild(card);
+    this.menuEl.append(panel, this.controlsEl, version);
 
     root.append(
       this.damageVignetteEl,
       this.crosshairEl,
       this.hitmarkerEl,
       this.hitDirLayerEl,
-      this.damageLayerEl,
-      versionEl,
-      this.netBadgeEl,
-      corners,
-      this.killFeedEl,
+      this.hudEl,
       this.deathOverlayEl,
-      this.counterStrafeToastEl,
-      healthCard,
-      bottom,
-      weaponCard,
-      this.pauseOverlayEl,
+      this.scoreboardEl,
+      this.menuEl,
     );
 
     this.applySettings(settings);
+    this.setPaused(true);
   }
 
-  private makeChPart(className: string): HTMLDivElement {
-    const el = document.createElement('div');
-    el.className = className;
-    return el;
-  }
+  // -----------------------------------------------------------------------
+  // Menu state
+  // -----------------------------------------------------------------------
 
   setMapSelection(mapId: MapId): void {
-    this.mapSelectEl.value = mapId;
+    for (const [id, b] of this.mapButtons) b.classList.toggle('active', id === mapId);
   }
 
-  setSpawnSideSelection(side: SpawnSide): void {
-    this.sideSelectEl.value = side;
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (!paused) this.started = true;
+    this.playBtn.textContent = this.started ? 'Resume' : 'Play';
+    this.menuEl.classList.toggle('hidden', !paused);
+    this.hudEl.classList.toggle('hidden', !this.started || paused);
+    this.crosshairEl.classList.toggle('hidden', paused);
+    this.nameInput.classList.toggle('hidden', this.inRoom);
+    this.refreshScoreboard();
+  }
+
+  setScoreboardHeld(held: boolean): void {
+    this.scoreboardHeld = held;
+    this.refreshScoreboard();
   }
 
   updateNetStatus(status: NetStatusSnapshot): void {
-    this.mpStatusEl.textContent = status.statusText;
-    this.mpHostBtn.disabled = status.connecting;
-    this.mpJoinBtn.disabled = status.connecting;
+    this.inRoom = status.mode !== 'solo' && status.roomCode !== null;
+    this.localPlayerId = status.playerId;
+    this.roomCode = status.roomCode;
+    this.roster = status.roster;
 
-    const inRoom = status.mode !== 'solo' && status.roomCode !== null;
-    this.mpRoomBarEl.style.display = inRoom ? 'flex' : 'none';
-    this.mpJoinRowEl.style.display = inRoom ? 'none' : 'flex';
-    this.mpHostBtn.style.display = inRoom ? 'none' : 'inline-block';
-    this.mapSelectEl.disabled = status.mode === 'client';
+    this.hostBtn.disabled = status.connecting;
+    this.joinBtn.disabled = status.connecting;
+    this.nameInput.classList.toggle('hidden', this.inRoom);
 
-    if (inRoom && status.roomCode) {
-      this.mpRoomCodeEl.textContent = status.roomCode;
-      this.netBadgeEl.classList.remove('hidden');
-      const roleTag = status.mode === 'host' ? 'HOST' : 'PEER';
-      const pingTag = status.mode === 'host' ? '0 ms' : `${status.pingMs} ms`;
-      this.netBadgeEl.textContent = `${roleTag} · ${status.roomCode} · ${status.roster.length}P · ${pingTag}`;
-    } else {
-      this.netBadgeEl.classList.add('hidden');
-    }
+    this.lobbyEl.classList.toggle('hidden', this.inRoom);
+    this.roomEl.classList.toggle('hidden', !this.inRoom);
+    this.mapRowEl.classList.toggle('hidden', status.mode === 'client');
 
-    // Roster rows
-    this.mpRosterEl.innerHTML = '';
-    for (const r of status.roster) {
-      const item = document.createElement('div');
-      item.className = 'mp-roster-item';
-      const left = document.createElement('span');
-      const dot = document.createElement('span');
-      dot.className = `mp-team-dot ${r.team}`;
-      left.appendChild(dot);
-      left.append(document.createTextNode(`${r.name}${r.isHost ? ' (HOST)' : ''}`));
+    this.statusEl.textContent = status.statusText;
+    this.statusEl.classList.toggle('error', /fail|couldn|timed out|closed|disconnect|enter a/i.test(status.statusText));
 
-      const right = document.createElement('span');
-      right.style.color = '#9fb2c9';
-      right.textContent = `${r.kills}K / ${r.deaths}D`;
-      item.append(left, right);
-      this.mpRosterEl.appendChild(item);
-    }
+    this.roomCodeEl.textContent = status.roomCode ?? '------';
+    this.scoreboardCodeEl.textContent = status.roomCode ?? '';
+    this.scoreEl.classList.toggle('hidden', !this.inRoom);
+
+    this.renderRoster(this.rosterEl, false);
+    this.updateTeamScore();
+    this.refreshScoreboard();
   }
 
-  pushKillFeed(event: KillFeedEvent): void {
-    const row = document.createElement('div');
-    row.className = 'kf-row';
-
-    const atk = document.createElement('span');
-    atk.className = event.attackerTeam === 'blue' ? 'kf-blue' : 'kf-red';
-    atk.textContent = event.attackerName;
-
-    const wep = document.createElement('span');
-    wep.className = 'kf-weapon';
-    wep.textContent = event.meleeKind ? event.meleeKind.toUpperCase() : WEAPONS[event.weapon].name;
-
-    const vic = document.createElement('span');
-    vic.className = event.victimTeam === 'blue' ? 'kf-blue' : 'kf-red';
-    vic.textContent = event.victimName;
-
-    row.append(atk, wep);
-    if (event.headshot) {
-      const hs = document.createElement('span');
-      hs.className = 'kf-hs';
-      hs.textContent = '★';
-      row.appendChild(hs);
+  private updateTeamScore(): void {
+    let red = 0;
+    let blue = 0;
+    for (const r of this.roster) {
+      if (r.team === 'red') red += r.kills;
+      else blue += r.kills;
     }
-    row.appendChild(vic);
-
-    this.killFeedEl.prepend(row);
-    while (this.killFeedEl.children.length > 5) {
-      this.killFeedEl.lastElementChild?.remove();
-    }
-    window.setTimeout(() => row.remove(), 6000);
+    this.scoreRedEl.textContent = String(red);
+    this.scoreBlueEl.textContent = String(blue);
   }
 
-  triggerDamageTaken(attackerX: number, attackerZ: number, damage: number, isHeadshot: boolean): void {
-    // Flash screen-edge crimson vignette (stronger for big hits / headshots)
-    const boost = Math.min(1, 0.42 + (damage / 100) * 0.55 + (isHeadshot ? 0.2 : 0));
-    this.damageFlashAlpha = Math.max(this.damageFlashAlpha, boost);
-
-    // Spawn directional hit chevron pointing toward attacker world (ax, az)
-    const el = document.createElement('div');
-    el.className = 'hit-dir-arc';
-    this.hitDirLayerEl.appendChild(el);
-    this.hitDirs.push({
-      el,
-      ax: attackerX,
-      az: attackerZ,
-      age: 0,
-      maxAge: 0.95,
-    });
-    if (this.hitDirs.length > 6) {
-      const oldest = this.hitDirs.shift();
-      oldest?.el.remove();
-    }
-  }
-
-  showDeathScreen(info: DeathInfo): void {
-    this.deathKillerEl.textContent = info.killerName;
-    this.deathKillerEl.className = `death-killer ${info.killerTeam}`;
-
-    const weaponLabel = info.meleeKind ? info.meleeKind.toUpperCase() : WEAPONS[info.weapon].name;
-    this.deathMetaEl.innerHTML = info.headshot
-      ? `<span>${weaponLabel}</span><span class="hs-tag">★ HEADSHOT</span><span>-${info.damage} HP</span>`
-      : `<span>${weaponLabel}</span><span>-${info.damage} HP</span>`;
-
-    this.deathTimerTotal = Math.max(0.5, info.respawnSec);
-    this.deathTimerRemaining = this.deathTimerTotal;
-    this.deathTimerEl.textContent = `Respawning in ${this.deathTimerRemaining.toFixed(1)}s`;
-    this.deathBarFillEl.style.width = '100%';
-    this.deathOverlayEl.classList.remove('hidden');
-  }
-
-  hideDeathScreen(): void {
-    this.deathTimerRemaining = 0;
-    this.deathOverlayEl.classList.add('hidden');
-  }
-
-  updateCombatFx(frameSec: number, playerX: number, playerZ: number, camYaw: number, hp: number, alive: boolean): void {
-    // 1. Decay damage vignette flash + soft low-HP red edge glow when < 35 HP
-    this.damageFlashAlpha = Math.max(0, this.damageFlashAlpha - frameSec * 2.1);
-    const lowHpBase = alive && hp > 0 && hp < 35 ? ((35 - hp) / 35) * 0.34 : 0;
-    const vignetteOpacity = alive ? Math.min(0.95, Math.max(this.damageFlashAlpha, lowHpBase)) : 0;
-    this.damageVignetteEl.style.opacity = vignetteOpacity.toFixed(3);
-
-    // 2. Rotate & fade live directional hit chevrons relative to player's live camera yaw
-    if (this.hitDirs.length > 0) {
-      const fwdX = -Math.sin(camYaw);
-      const fwdZ = -Math.cos(camYaw);
-      const rightX = Math.cos(camYaw);
-      const rightZ = -Math.sin(camYaw);
-
-      for (let i = this.hitDirs.length - 1; i >= 0; i--) {
-        const entry = this.hitDirs[i]!;
-        entry.age += frameSec;
-        if (entry.age >= entry.maxAge) {
-          entry.el.remove();
-          this.hitDirs.splice(i, 1);
-          continue;
-        }
-        const dx = entry.ax - playerX;
-        const dz = entry.az - playerZ;
-        const dotFwd = dx * fwdX + dz * fwdZ;
-        const dotRight = dx * rightX + dz * rightZ;
-        const deg = (Math.atan2(dotRight, dotFwd) * 180) / Math.PI;
-        const alpha = 1 - (entry.age / entry.maxAge) ** 1.4;
-        entry.el.style.transform = `rotate(${deg.toFixed(1)}deg)`;
-        entry.el.style.opacity = alpha.toFixed(3);
+  private renderRoster(target: HTMLElement, withPing: boolean): void {
+    target.innerHTML = '';
+    for (const team of ['red', 'blue'] as TeamId[]) {
+      const players = this.roster.filter((r) => r.team === team).sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
+      const col = el('div', `roster-team ${team}`);
+      const head = el('div', 'roster-row roster-head');
+      head.append(el('span', 'r-name', team === 'red' ? 'Red' : 'Blue'), el('span', 'r-num', 'K'), el('span', 'r-num', 'D'));
+      if (withPing) head.appendChild(el('span', 'r-num', 'Ping'));
+      col.appendChild(head);
+      if (players.length === 0) {
+        col.appendChild(el('div', 'roster-empty', '—'));
       }
-    }
-
-    // 3. Death screen live respawn countdown bar
-    if (!alive) {
-      this.crosshairEl.style.visibility = 'hidden';
-      if (this.deathOverlayEl.classList.contains('hidden')) {
-        this.deathOverlayEl.classList.remove('hidden');
+      for (const p of players) {
+        const row = el('div', 'roster-row');
+        if (p.id === this.localPlayerId) row.classList.add('me');
+        const name = el('span', 'r-name', p.name);
+        if (p.isHost) name.appendChild(el('span', 'r-tag', 'host'));
+        row.append(name, el('span', 'r-num', String(p.kills)), el('span', 'r-num', String(p.deaths)));
+        if (withPing) row.appendChild(el('span', 'r-num r-ping', p.isHost ? '—' : String(p.pingMs)));
+        col.appendChild(row);
       }
-      this.deathTimerRemaining = Math.max(0, this.deathTimerRemaining - frameSec);
-      this.deathTimerEl.textContent =
-        this.deathTimerRemaining > 0.05
-          ? `Respawning in ${this.deathTimerRemaining.toFixed(1)}s`
-          : 'Deploying...';
-      const pct = Math.min(100, Math.max(0, (this.deathTimerRemaining / this.deathTimerTotal) * 100));
-      this.deathBarFillEl.style.width = `${pct.toFixed(1)}%`;
-    } else {
-      this.crosshairEl.style.visibility = 'visible';
-      if (!this.deathOverlayEl.classList.contains('hidden')) {
-        this.deathOverlayEl.classList.add('hidden');
-      }
+      target.appendChild(col);
     }
   }
 
-  updateHealthAndNet(hp: number, alive: boolean, team: 'red' | 'blue', inRoom: boolean, pingMs: number, roomCode: string | null, mode: 'solo' | 'host' | 'client', playerCount: number): void {
-    const clamped = Math.max(0, Math.min(100, Math.round(hp)));
-    this.healthValEl.textContent = String(clamped);
-    this.healthFillEl.style.width = `${clamped}%`;
-    this.healthFillEl.style.background = clamped > 55 ? '#34d399' : clamped > 25 ? '#fbbf24' : '#f87171';
-    this.healthTeamLblEl.textContent = inRoom ? `${team.toUpperCase()} TEAM · HP` : 'HEALTH';
-    if (alive && !this.deathOverlayEl.classList.contains('hidden')) {
-      this.hideDeathScreen();
-    }
-
-    if (inRoom && roomCode) {
-      const roleTag = mode === 'host' ? 'HOST' : 'PEER';
-      const pingTag = mode === 'host' ? '0 ms' : `${pingMs} ms`;
-      this.netBadgeEl.textContent = `${roleTag} · ${roomCode} · ${playerCount}P · ${pingTag}`;
-    }
+  private refreshScoreboard(): void {
+    const show = this.scoreboardHeld && this.inRoom && !this.paused;
+    this.scoreboardEl.classList.toggle('hidden', !show);
+    if (show) this.renderRoster(this.scoreboardBodyEl, true);
   }
 
   applySettings(settings: ClientSettings): void {
     this.settings = settings;
-    this.mpNameInput.value = settings.playerName;
+    this.nameInput.value = settings.playerName;
     this.updateCrosshair(0.25, true, 0);
+
     const kb = settings.keybinds;
-    this.controlsSummaryEl.innerHTML = `
-      <div><strong>LMB / RMB</strong> Fire / ADS (or Slash / Stab)</div>
-      <div><strong>${formatKeyCode(kb.slot1)}/${formatKeyCode(kb.slot2)}/${formatKeyCode(kb.slot3)}</strong> AK / Glock / Knife</div>
-      <div><strong>${formatKeyCode(kb.melee)}</strong> Quick Melee (Gun Bonk)</div>
-      <div><strong>${formatKeyCode(kb.reload)} / ${formatKeyCode(kb.inspect)}</strong> Reload / Inspect</div>
-      <div><strong>${formatKeyCode(kb.leanLeft)} / ${formatKeyCode(kb.leanRight)}</strong> Lean (${settings.leanMode})</div>
-      <div><strong>${formatKeyCode(kb.resetPos)}</strong> Reset Spawn</div>
-    `;
+    const k = formatKeyCode;
+    const rows: Array<[string, string]> = [
+      ['Move', `${k(kb.forward)} ${k(kb.left)} ${k(kb.backward)} ${k(kb.right)}`],
+      ['Fire / Aim', 'LMB / RMB'],
+      ['Jump', k(kb.jump)],
+      ['Reload', k(kb.reload)],
+      ['Crouch', k(kb.crouch)],
+      ['Weapons', `${k(kb.slot1)} ${k(kb.slot2)} ${k(kb.slot3)}`],
+      ['Walk', k(kb.walk)],
+      ['Melee', k(kb.melee)],
+      ['Lean', `${k(kb.leanLeft)} / ${k(kb.leanRight)}`],
+      ['Scores', 'TAB'],
+    ];
+    this.controlsEl.innerHTML = '';
+    for (const [label, keys] of rows) {
+      const row = el('div', 'ctl');
+      row.append(el('span', 'ctl-label', label), el('span', 'ctl-keys', keys));
+      this.controlsEl.appendChild(row);
+    }
   }
 
-  setPaused(paused: boolean): void {
-    this.pauseOverlayEl.classList.toggle('hidden', !paused);
+  // -----------------------------------------------------------------------
+  // Combat feedback
+  // -----------------------------------------------------------------------
+
+  pushKillFeed(event: KillFeedEvent): void {
+    const row = el('div', 'kf-row');
+    if (event.attackerId === this.localPlayerId || event.victimId === this.localPlayerId) {
+      row.classList.add('me');
+    }
+    row.append(
+      el('span', `kf-name ${event.attackerTeam}`, event.attackerName),
+      el('span', 'kf-weapon', weaponLabel(event.weapon, event.meleeKind)),
+    );
+    if (event.headshot) row.appendChild(el('span', 'kf-hs', 'HS'));
+    row.appendChild(el('span', `kf-name ${event.victimTeam}`, event.victimName));
+
+    this.killFeedEl.prepend(row);
+    while (this.killFeedEl.children.length > 5) this.killFeedEl.lastElementChild?.remove();
+    window.setTimeout(() => row.remove(), 6000);
+  }
+
+  triggerDamageTaken(attackerX: number, attackerZ: number, damage: number, isHeadshot: boolean): void {
+    const boost = Math.min(1, 0.42 + (damage / 100) * 0.55 + (isHeadshot ? 0.2 : 0));
+    this.damageFlashAlpha = Math.max(this.damageFlashAlpha, boost);
+
+    const arc = el('div', 'hit-dir-arc');
+    this.hitDirLayerEl.appendChild(arc);
+    this.hitDirs.push({ el: arc, ax: attackerX, az: attackerZ, age: 0, maxAge: 0.95 });
+    if (this.hitDirs.length > 6) this.hitDirs.shift()?.el.remove();
   }
 
   triggerHitmarker(zone: HitZone, killed: boolean): void {
@@ -768,106 +513,115 @@ export class Hud {
     }, killed ? 190 : 120);
   }
 
-  spawnDamageNumber(screenX: number, screenY: number, damage: number, zone: HitZone, killed: boolean): void {
-    const el = document.createElement('div');
-    el.className = 'damage-num';
-    if (zone === 'head') el.classList.add('headshot');
-    if (killed) el.classList.add('kill');
-    el.textContent = zone === 'head' ? `-${damage} HS` : `-${damage}`;
-    const jitterX = (Math.random() - 0.5) * 18;
-    el.style.left = `${screenX + jitterX}px`;
-    el.style.top = `${screenY - 12}px`;
-    this.damageLayerEl.appendChild(el);
-    window.setTimeout(() => el.remove(), 660);
+  showDeathScreen(info: DeathInfo): void {
+    this.deathKillerEl.textContent = info.killerName;
+    this.deathKillerEl.className = `death-killer ${info.killerTeam}`;
+    this.deathMetaEl.textContent = info.headshot
+      ? `${weaponLabel(info.weapon, info.meleeKind)} · Headshot`
+      : weaponLabel(info.weapon, info.meleeKind);
+    this.deathTimerRemaining = Math.max(0.5, info.respawnSec);
+    this.deathTimerEl.textContent = this.deathTimerRemaining.toFixed(1);
+    this.deathOverlayEl.classList.remove('hidden');
   }
 
-  update(state: PlayerState, weapon: WeaponState, tunables: MovementTunables, nowMs: number): void {
-    const hSpeed = len2(state.vx, state.vz);
-    this.speedValEl.textContent = hSpeed.toFixed(2);
+  hideDeathScreen(): void {
+    this.deathTimerRemaining = 0;
+    this.deathOverlayEl.classList.add('hidden');
+  }
 
-    const isAccurate = state.grounded && hSpeed <= tunables.accurateSpeedThreshold;
-    this.accuracyPillEl.textContent = isAccurate ? 'ACCURATE' : state.grounded ? 'MOVING' : 'AIRBORNE';
-    this.accuracyPillEl.classList.toggle('accurate', isAccurate);
-    this.accuracyPillEl.classList.toggle('moving', !isAccurate);
+  updateCombatFx(frameSec: number, playerX: number, playerZ: number, camYaw: number, hp: number, alive: boolean): void {
+    // Damage flash + low-HP edge glow
+    this.damageFlashAlpha = Math.max(0, this.damageFlashAlpha - frameSec * 2.1);
+    const lowHpBase = alive && hp > 0 && hp < 35 ? ((35 - hp) / 35) * 0.34 : 0;
+    const vignetteOpacity = alive ? Math.min(0.95, Math.max(this.damageFlashAlpha, lowHpBase)) : 0;
+    this.damageVignetteEl.style.opacity = vignetteOpacity.toFixed(3);
 
-    let stance = 'STAND';
-    if (!state.grounded) stance = state.crouchFraction > 0.3 ? 'AIR CROUCH' : 'AIR';
-    else if (state.crouchFraction > 0.3) stance = 'CROUCH';
-    else if (Math.abs(state.leanEffective) > 0.1) {
-      stance = state.leanEffective > 0 ? 'LEAN R' : 'LEAN L';
-    } else if (weapon.adsFraction > 0.5) {
-      stance = 'ADS';
-    } else if (hSpeed > 0.2 && hSpeed <= tunables.walkSpeed + 0.15) {
-      stance = 'WALK';
-    } else if (hSpeed > tunables.walkSpeed + 0.15) {
-      stance = weapon.active === 'knife' ? 'SPRINT' : 'RUN';
+    // Directional hit indicators, rotated relative to the live camera yaw
+    if (this.hitDirs.length > 0) {
+      const fwdX = -Math.sin(camYaw);
+      const fwdZ = -Math.cos(camYaw);
+      const rightX = Math.cos(camYaw);
+      const rightZ = -Math.sin(camYaw);
+      for (let i = this.hitDirs.length - 1; i >= 0; i--) {
+        const entry = this.hitDirs[i]!;
+        entry.age += frameSec;
+        if (entry.age >= entry.maxAge) {
+          entry.el.remove();
+          this.hitDirs.splice(i, 1);
+          continue;
+        }
+        const dx = entry.ax - playerX;
+        const dz = entry.az - playerZ;
+        const deg = (Math.atan2(dx * rightX + dz * rightZ, dx * fwdX + dz * fwdZ) * 180) / Math.PI;
+        entry.el.style.transform = `rotate(${deg.toFixed(1)}deg)`;
+        entry.el.style.opacity = (1 - (entry.age / entry.maxAge) ** 1.4).toFixed(3);
+      }
     }
-    this.stanceValEl.textContent = stance;
-    this.surfaceValEl.textContent = state.groundSurface.toUpperCase();
 
-    // Weapon & ammo HUD
+    // Death screen countdown
+    if (!alive) {
+      this.crosshairEl.style.visibility = 'hidden';
+      this.deathOverlayEl.classList.remove('hidden');
+      this.deathTimerRemaining = Math.max(0, this.deathTimerRemaining - frameSec);
+      this.deathTimerEl.textContent = this.deathTimerRemaining > 0.05 ? this.deathTimerRemaining.toFixed(1) : '';
+    } else {
+      this.crosshairEl.style.visibility = 'visible';
+      this.deathOverlayEl.classList.add('hidden');
+    }
+  }
+
+  updateHealthAndNet(hp: number, alive: boolean, team: TeamId, inRoom: boolean, pingMs: number, isClient: boolean): void {
+    const clamped = Math.max(0, Math.min(100, Math.round(hp)));
+    this.healthValEl.textContent = String(clamped);
+    this.healthFillEl.style.width = `${clamped}%`;
+    this.healthEl.classList.toggle('low', clamped <= 25);
+    this.healthEl.dataset.team = inRoom ? team : '';
+    this.healthLabelEl.textContent = inRoom ? team.toUpperCase() : 'HP';
+    if (alive && !this.deathOverlayEl.classList.contains('hidden')) this.hideDeathScreen();
+
+    const badPing = inRoom && isClient && pingMs >= 150;
+    this.pingWarnEl.classList.toggle('hidden', !badPing);
+    if (badPing) this.pingWarnEl.textContent = `${pingMs} ms`;
+  }
+
+  // -----------------------------------------------------------------------
+  // Per-frame weapon / crosshair
+  // -----------------------------------------------------------------------
+
+  update(state: PlayerState, weapon: WeaponState, tunables: MovementTunables): void {
+    const hSpeed = len2(state.vx, state.vz);
+    const isAccurate = state.grounded && hSpeed <= tunables.accurateSpeedThreshold;
+
     const spec = WEAPONS[weapon.active];
     const slot = weapon.slots[weapon.active];
-    this.weaponNameEl.textContent =
-      weapon.reloadTimerSec > 0
-        ? 'RELOADING...'
-        : weapon.equipTimerSec > 0
-          ? 'EQUIPPING...'
-          : spec.name;
-    this.slot1El.classList.toggle('active', weapon.active === 'rifle');
-    this.slot2El.classList.toggle('active', weapon.active === 'pistol');
-    this.slot3El.classList.toggle('active', weapon.active === 'knife');
+    this.weaponNameEl.textContent = spec.name;
+    this.slotEls.rifle.classList.toggle('active', weapon.active === 'rifle');
+    this.slotEls.pistol.classList.toggle('active', weapon.active === 'pistol');
+    this.slotEls.knife.classList.toggle('active', weapon.active === 'knife');
 
+    const reloading = weapon.reloadTimerSec > 0 && weapon.reloadDurationSec > 0;
     if (spec.isMeleeOnly) {
-      this.ammoMagEl.textContent = 'MELEE';
-      this.ammoMagEl.style.fontSize = '20px';
-      this.ammoMagEl.classList.remove('low');
-      this.ammoResEl.textContent = 'LMB / RMB';
+      this.ammoRowEl.classList.add('hidden');
+      this.reloadHintEl.textContent = '';
     } else {
-      this.ammoMagEl.style.fontSize = '28px';
+      this.ammoRowEl.classList.remove('hidden');
       this.ammoMagEl.textContent = String(slot.ammoInMag);
-      this.ammoMagEl.classList.toggle('low', slot.ammoInMag <= Math.ceil(spec.magSize * 0.22));
-      this.ammoResEl.textContent = `/ ${slot.reserveAmmo}`;
+      this.ammoResEl.textContent = String(slot.reserveAmmo);
+      const low = slot.ammoInMag <= Math.ceil(spec.magSize * 0.22);
+      this.ammoMagEl.classList.toggle('low', low);
+      this.reloadHintEl.textContent =
+        !reloading && low && slot.reserveAmmo > 0 ? `${formatKeyCode(this.settings.keybinds.reload)}  Reload` : '';
     }
 
-    if (weapon.reloadTimerSec > 0 && weapon.reloadDurationSec > 0) {
+    if (reloading) {
       const pct = Math.min(100, Math.max(0, (1 - weapon.reloadTimerSec / weapon.reloadDurationSec) * 100));
       this.reloadTrackEl.classList.add('active');
       this.reloadFillEl.style.width = `${pct.toFixed(1)}%`;
     } else {
       this.reloadTrackEl.classList.remove('active');
-      this.reloadFillEl.style.width = '0%';
     }
 
     this.updateCrosshair(weapon.currentSpreadDeg, isAccurate, weapon.adsFraction);
-
-    const prevSpeed = len2(this.prevVelX, this.prevVelZ);
-    const accel = (hSpeed - prevSpeed) * 60;
-    if (state.grounded && prevSpeed > 5.8 && accel < -25 && this.brakingStartMs === null) {
-      this.brakingStartMs = nowMs;
-    }
-    if (this.brakingStartMs !== null) {
-      if (!state.grounded || hSpeed > prevSpeed + 0.5) {
-        this.brakingStartMs = null;
-      } else if (hSpeed <= tunables.accurateSpeedThreshold + 0.25) {
-        const stopMs = Math.round(nowMs - this.brakingStartMs);
-        this.brakingStartMs = null;
-        if (stopMs >= 30 && stopMs <= 260) {
-          this.showCounterStrafeToast(stopMs);
-        }
-      }
-    }
-    this.prevVelX = state.vx;
-    this.prevVelZ = state.vz;
-  }
-
-  private showCounterStrafeToast(ms: number): void {
-    this.counterStrafeToastEl.textContent = `COUNTER-STRAFE STOP · ${ms} ms`;
-    this.counterStrafeToastEl.classList.add('visible');
-    if (this.toastHideTimer !== null) window.clearTimeout(this.toastHideTimer);
-    this.toastHideTimer = window.setTimeout(() => {
-      this.counterStrafeToastEl.classList.remove('visible');
-    }, 1100);
   }
 
   private updateCrosshair(spreadDeg: number, isAccurate: boolean, adsFraction: number): void {
@@ -882,13 +636,13 @@ export class Hud {
     const shadow = ch.outline ? '0 0 0 1px rgba(0,0,0,0.85)' : 'none';
     const color = ch.color;
 
-    const styleLine = (el: HTMLDivElement, x: number, y: number, w: number, h: number): void => {
-      el.style.width = `${w}px`;
-      el.style.height = `${h}px`;
-      el.style.background = color;
-      el.style.boxShadow = shadow;
-      el.style.transform = `translate(${x}px, ${y}px)`;
-      el.style.opacity = isAccurate ? '1' : '0.88';
+    const styleLine = (node: HTMLDivElement, x: number, y: number, w: number, h: number): void => {
+      node.style.width = `${w}px`;
+      node.style.height = `${h}px`;
+      node.style.background = color;
+      node.style.boxShadow = shadow;
+      node.style.transform = `translate(${x}px, ${y}px)`;
+      node.style.opacity = isAccurate ? '1' : '0.88';
     };
 
     styleLine(this.chTop, -thick / 2, -(gap + len), thick, len);

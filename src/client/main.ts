@@ -37,9 +37,8 @@ import { SceneRenderer } from './render/SceneRenderer';
 import { ViewmodelRenderer } from './render/ViewmodelRenderer';
 import { loadSettings, saveSettings } from './settings';
 import { DebugOverlay } from './ui/DebugOverlay';
-import { Hud, MapId, SpawnSide } from './ui/Hud';
+import { Hud, MapId } from './ui/Hud';
 import { SettingsModal } from './ui/SettingsModal';
-import { TunablesPanel } from './ui/TunablesPanel';
 
 const MAX_TICKS_PER_FRAME = 4;
 
@@ -52,7 +51,7 @@ function bootstrap(): void {
   const simRng = new SeededRng(0x5eed1337);
 
   let currentMapId: MapId = 'tactical';
-  let currentSpawnSide: SpawnSide = 'red';
+  let currentSpawnSide: 'red' | 'blue' = 'red';
 
   const buildMapBundle = (mapId: MapId): { world: World; dummies: BeanDummy[] } => {
     if (mapId === 'tactical') {
@@ -211,10 +210,6 @@ function bootstrap(): void {
         if (msg.killed) sound.playKillConfirm();
 
         hud.triggerHitmarker(msg.zone, msg.killed);
-        const proj = renderer.projectToScreen(msg.hx, msg.hy, msg.hz);
-        if (proj.visible) {
-          hud.spawnDamageNumber(proj.x, proj.y, msg.damage, msg.zone, msg.killed);
-        }
       } else if (msg.victimId === localId) {
         const isHs = msg.zone === 'head';
         hud.triggerDamageTaken(msg.ax, msg.az, msg.damage, isHs);
@@ -249,7 +244,6 @@ function bootstrap(): void {
     onStatusChange: (status) => {
       hud.updateNetStatus(status);
       currentSpawnSide = status.team;
-      hud.setSpawnSideSelection(status.team);
     },
     onMapChange: (mapId) => {
       switchMap(mapId, false);
@@ -262,39 +256,20 @@ function bootstrap(): void {
 
   const debugOverlay = new DebugOverlay(root);
 
-  const tunablesPanel = new TunablesPanel(root, tunables, {
-    onChange: () => {
-      // Live tunables take effect on the very next 64 Hz tick
-    },
-    onClose: () => {
-      hud.setPaused(!input.isPointerLocked() && !settingsModal.isVisible());
-    },
-  });
-
   const input = new InputManager(renderer.getCanvas(), settings, {
     onPointerLockChange: (locked) => {
       if (locked) {
-        hud.setPaused(false);
-        if (tunablesPanel.isVisible()) tunablesPanel.hide();
         if (settingsModal.isVisible()) settingsModal.hide();
+        hud.setPaused(false);
       } else {
-        hud.setPaused(!settingsModal.isVisible() && !tunablesPanel.isVisible());
+        hud.setPaused(!settingsModal.isVisible());
       }
     },
     onToggleDebug: () => {
       debugOverlay.toggle();
     },
-    onToggleTunables: () => {
-      if (tunablesPanel.isVisible()) {
-        tunablesPanel.hide();
-      } else {
-        input.exitPointerLock();
-        hud.setPaused(false);
-        tunablesPanel.show();
-      }
-    },
-    onResetPosition: () => {
-      if (net.getMode() === 'solo') resetToSpawn();
+    onScoreboard: (held) => {
+      hud.setScoreboardHeld(held);
     },
     onUserGesture: () => {
       sound.unlock();
@@ -317,38 +292,19 @@ function bootstrap(): void {
     onBeginKeyCapture: (cb) => input.beginKeyCapture(cb),
     onCancelKeyCapture: () => input.cancelKeyCapture(),
     onClose: () => {
-      hud.setPaused(!input.isPointerLocked() && !tunablesPanel.isVisible());
+      hud.setPaused(!input.isPointerLocked());
     },
   });
 
-  const hud = new Hud(root, settings, currentMapId, currentSpawnSide, {
-    onResume: () => {
-      input.requestPointerLock();
-    },
-    onPlayFullscreen: () => {
+  const hud = new Hud(root, settings, currentMapId, {
+    onPlay: () => {
       input.requestFullscreenAndPlay();
     },
     onOpenSettings: () => {
-      hud.setPaused(false);
       settingsModal.show();
-    },
-    onOpenTunables: () => {
-      hud.setPaused(false);
-      tunablesPanel.show();
-    },
-    onResetSpawn: () => {
-      if (net.getMode() === 'solo') resetToSpawn();
     },
     onSelectMap: (mapId) => {
       switchMap(mapId, true);
-    },
-    onSelectSpawnSide: (side) => {
-      currentSpawnSide = side;
-      if (net.getMode() === 'solo') {
-        resetToSpawn();
-      } else if (net.getLocalTeam() !== side) {
-        net.requestSwapTeam();
-      }
     },
     onChangePlayerName: (name) => {
       settings.playerName = name;
@@ -369,7 +325,7 @@ function bootstrap(): void {
   });
 
   renderer.getCanvas().addEventListener('mousedown', () => {
-    if (!input.isPointerLocked() && !settingsModal.isVisible() && !tunablesPanel.isVisible()) {
+    if (!input.isPointerLocked() && !settingsModal.isVisible()) {
       input.requestPointerLock();
     }
   });
@@ -437,10 +393,6 @@ function bootstrap(): void {
       if (hit.killed) sound.playKillConfirm();
 
       hud.triggerHitmarker(hit.hitZone, hit.killed);
-      const proj = renderer.projectToScreen(hit.x, hit.y, hit.z);
-      if (proj.visible) {
-        hud.spawnDamageNumber(proj.x, proj.y, hit.damage, hit.hitZone, hit.killed);
-      }
     }
   }
 
@@ -509,10 +461,6 @@ function bootstrap(): void {
                 if (hit.hitZone === 'head') sound.playHitHead();
                 if (hit.killed) sound.playKillConfirm();
                 hud.triggerHitmarker(hit.hitZone, hit.killed);
-                const proj = renderer.projectToScreen(hit.x, hit.y, hit.z);
-                if (proj.visible) {
-                  hud.spawnDamageNumber(proj.x, proj.y, hit.damage, hit.hitZone, hit.killed);
-                }
               } else if (hit.hitKind === 'world') {
                 hitPointScratch.set(hit.x, hit.y, hit.z);
                 hitNormalScratch.set(hit.nx, hit.ny, hit.nz);
@@ -600,10 +548,6 @@ function bootstrap(): void {
               if (hit.hitZone === 'head') sound.playHitHead();
               if (hit.killed) sound.playKillConfirm();
               hud.triggerHitmarker(hit.hitZone, hit.killed);
-              const proj = renderer.projectToScreen(hit.x, hit.y, hit.z);
-              if (proj.visible) {
-                hud.spawnDamageNumber(proj.x, proj.y, hit.damage, hit.hitZone, hit.killed);
-              }
             } else if (hit.hitKind === 'world') {
               effects.spawnImpact(hitPointScratch, hitNormalScratch, hit.surface, false);
               sound.playMeleeHit(melee.kind === 'bonk', isHeavy);
@@ -720,7 +664,7 @@ function bootstrap(): void {
       viewmodel.render(renderer.renderer);
     }
 
-    hud.update(currState, currWeapon, tunables, nowMs);
+    hud.update(currState, currWeapon, tunables);
     hud.updateCombatFx(frameSec, currState.x, currState.z, liveYaw, net.getLocalHp(), isAliveNow);
     hud.updateHealthAndNet(
       net.getLocalHp(),
@@ -728,9 +672,7 @@ function bootstrap(): void {
       net.getLocalTeam(),
       netMode !== 'solo',
       net.getPingMs(),
-      net.getRoomCode(),
-      netMode,
-      Math.max(1, net.getRoster().length),
+      netMode === 'client',
     );
 
     let aimDistance: number | null = null;

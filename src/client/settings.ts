@@ -17,8 +17,7 @@ export type BindAction =
   | 'melee'
   | 'slot1'
   | 'slot2'
-  | 'slot3'
-  | 'resetPos';
+  | 'slot3';
 
 export interface CrosshairSettings {
   color: string;
@@ -64,37 +63,35 @@ export const DEFAULT_KEYBINDS: Record<BindAction, string> = {
   slot1: 'Digit1',
   slot2: 'Digit2',
   slot3: 'Digit3',
-  resetPos: 'KeyT',
 };
 
 export const BIND_LABELS: Record<BindAction, string> = {
-  forward: 'Move Forward',
-  backward: 'Move Backward',
-  left: 'Strafe Left',
-  right: 'Strafe Right',
+  forward: 'Forward',
+  backward: 'Back',
+  left: 'Left',
+  right: 'Right',
   jump: 'Jump',
   crouch: 'Crouch',
-  walk: 'Walk (Slow)',
-  leanLeft: 'Lean Left',
-  leanRight: 'Lean Right',
+  walk: 'Walk',
+  leanLeft: 'Lean left',
+  leanRight: 'Lean right',
   reload: 'Reload',
   inspect: 'Inspect',
-  melee: 'Quick Melee / Bonk',
-  slot1: 'Weapon 1 (Rifle)',
-  slot2: 'Weapon 2 (Pistol)',
-  slot3: 'Weapon 3 (Knife)',
-  resetPos: 'Reset to Spawn',
+  melee: 'Melee',
+  slot1: 'Primary',
+  slot2: 'Secondary',
+  slot3: 'Knife',
 };
 
 export function sanitizePlayerName(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9 _-]/g, '').trim().slice(0, 16);
-  return cleaned.length >= 2 ? cleaned : 'Bean';
+  return cleaned.length >= 2 ? cleaned : 'Player';
 }
 
 export function createDefaultSettings(): ClientSettings {
-  const suffix = Math.floor(10 + Math.random() * 89);
+  const suffix = Math.floor(100 + Math.random() * 900);
   return {
-    playerName: `Bean_${suffix}`,
+    playerName: `Player${suffix}`,
     sensGame: 'valorant',
     sensitivity: 0.35,
     scopedMultiplier: 1.0,

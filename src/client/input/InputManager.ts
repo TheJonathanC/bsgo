@@ -29,7 +29,6 @@ const LOCKED_KEYBOARD_CODES = [
   'KeyE',
   'KeyR',
   'KeyF',
-  'KeyT',
   'KeyC',
   'KeyV',
   'Space',
@@ -44,14 +43,12 @@ const LOCKED_KEYBOARD_CODES = [
   'Digit2',
   'Digit3',
   'F3',
-  'F4',
 ];
 
 export interface InputCallbacks {
   onPointerLockChange: (locked: boolean) => void;
   onToggleDebug: () => void;
-  onToggleTunables: () => void;
-  onResetPosition: () => void;
+  onScoreboard: (held: boolean) => void;
   onUserGesture: () => void;
   onMouseDelta?: (dx: number, dy: number) => void;
 }
@@ -405,16 +402,10 @@ export class InputManager {
       return;
     }
 
-    if (e.code === 'F3') {
+    if (e.code === 'F3' && import.meta.env.DEV) {
       e.preventDefault();
       e.stopPropagation();
       this.callbacks.onToggleDebug();
-      return;
-    }
-    if (e.code === 'F4') {
-      e.preventDefault();
-      e.stopPropagation();
-      this.callbacks.onToggleTunables();
       return;
     }
 
@@ -437,6 +428,10 @@ export class InputManager {
 
     const wasDown = this.keysDown.has(e.code);
     this.keysDown.add(e.code);
+
+    if (e.code === 'Tab' && !wasDown) {
+      this.callbacks.onScoreboard(true);
+    }
 
     if (!wasDown) {
       if (e.code === this.settings.keybinds.jump) {
@@ -470,9 +465,6 @@ export class InputManager {
           this.leanToggleState = this.leanToggleState === 1 ? 0 : 1;
         }
       }
-      if (e.code === this.settings.keybinds.resetPos) {
-        this.callbacks.onResetPosition();
-      }
     }
   };
 
@@ -481,11 +473,13 @@ export class InputManager {
       e.preventDefault();
       e.stopPropagation();
     }
+    if (e.code === 'Tab') this.callbacks.onScoreboard(false);
     this.keysDown.delete(e.code);
   };
 
   private handleBlur = (): void => {
     this.keysDown.clear();
+    this.callbacks.onScoreboard(false);
     this.mouseLeftDown = false;
     this.mouseRightDown = false;
     this.jumpQueued = false;
@@ -505,6 +499,7 @@ export class InputManager {
     this.pointerLocked = locked;
     if (!locked) {
       this.keysDown.clear();
+      this.callbacks.onScoreboard(false);
       this.mouseLeftDown = false;
       this.mouseRightDown = false;
       this.jumpQueued = false;

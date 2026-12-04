@@ -1,4 +1,4 @@
-# BSGO — Bean FPS
+# BSGO
 
 A browser-first tactical FPS for 2–10 players with bean (capsule) characters, procedural maps & guns built entirely in code, and zero-cost hosting on Vercel + WebRTC.
 

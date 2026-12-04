@@ -174,9 +174,9 @@ export function normalizeRoomCode(raw: string): string {
 }
 
 export function sanitizeName(raw: unknown): string {
-  if (typeof raw !== 'string') return 'Bean';
+  if (typeof raw !== 'string') return 'Player';
   const cleaned = raw.replace(/[^a-zA-Z0-9 _-]/g, '').trim().slice(0, 16);
-  return cleaned.length >= 2 ? cleaned : 'Bean';
+  return cleaned.length >= 2 ? cleaned : 'Player';
 }
 
 export function getClientIpHash(request: Request): string {
