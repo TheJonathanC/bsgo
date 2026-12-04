@@ -47,7 +47,6 @@ const LOCKED_KEYBOARD_CODES = [
   'Digit1',
   'Digit2',
   'Digit3',
-  'Digit4',
   'F3',
 ];
 
@@ -385,7 +384,6 @@ export class InputManager {
         this.activeLoadout.primary,
         this.activeLoadout.secondary,
         'knife',
-        this.activeLoadout.grenade,
       ];
       const idx = order.indexOf(this.currentWeapon);
       const safeIdx = idx >= 0 ? idx : 0;
@@ -505,9 +503,6 @@ export class InputManager {
       }
       if (e.code === this.settings.keybinds.slot3) {
         this.pendingSwitch = 'knife';
-      }
-      if (e.code === this.settings.keybinds.slot4) {
-        this.pendingSwitch = this.activeLoadout.grenade;
       }
       if (e.code === this.settings.keybinds.crouch && this.settings.crouchMode === 'toggle') {
         this.crouchToggled = !this.crouchToggled;

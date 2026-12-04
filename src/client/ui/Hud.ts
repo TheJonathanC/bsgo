@@ -108,7 +108,7 @@ export class Hud {
   private readonly healthValEl: HTMLDivElement;
   private readonly healthFillEl: HTMLDivElement;
   private readonly weaponNameEl: HTMLDivElement;
-  private readonly slotEls: Record<1 | 2 | 3 | 4, HTMLSpanElement>;
+  private readonly slotEls: Record<1 | 2 | 3, HTMLSpanElement>;
   private readonly ammoRowEl: HTMLDivElement;
   private readonly ammoMagEl: HTMLSpanElement;
   private readonly ammoResEl: HTMLSpanElement;
@@ -261,9 +261,8 @@ export class Hud {
       1: el('span', 'hud-slot', '1'),
       2: el('span', 'hud-slot', '2'),
       3: el('span', 'hud-slot', '3'),
-      4: el('span', 'hud-slot', '4'),
     };
-    slotsEl.append(this.slotEls[1], this.slotEls[2], this.slotEls[3], this.slotEls[4]);
+    slotsEl.append(this.slotEls[1], this.slotEls[2], this.slotEls[3]);
     weaponHead.append(this.weaponNameEl, slotsEl);
     this.ammoRowEl = el('div', 'hud-ammo');
     this.ammoMagEl = el('span', 'hud-ammo-mag', '30');
@@ -746,7 +745,7 @@ export class Hud {
       ['Jump', k(kb.jump)],
       ['Reload', k(kb.reload)],
       ['Crouch', k(kb.crouch)],
-      ['Slots', `${k(kb.slot1)} ${k(kb.slot2)} ${k(kb.slot3)} ${k(kb.slot4)}`],
+      ['Slots', `${k(kb.slot1)} ${k(kb.slot2)} ${k(kb.slot3)}`],
       ['Grenade', k(kb.grenade)],
       ['Quick Melee', k(kb.melee)],
       ['Inspect', k(kb.inspect)],
@@ -916,7 +915,6 @@ export class Hud {
     this.slotEls[1].classList.toggle('active', spec.slot === 1);
     this.slotEls[2].classList.toggle('active', spec.slot === 2);
     this.slotEls[3].classList.toggle('active', spec.slot === 3);
-    this.slotEls[4].classList.toggle('active', spec.slot === 4);
 
     const reloading = weapon.reloadTimerSec > 0 && weapon.reloadDurationSec > 0;
     if (spec.isMeleeOnly) {

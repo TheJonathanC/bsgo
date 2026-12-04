@@ -913,24 +913,28 @@ function buildMp5Rig(mats: ViewmodelMaterials, flashTex: THREE.CanvasTexture): W
   muzzleLug.position.set(0, 0.008, -0.455);
   root.add(barrel, muzzleLug);
 
-  // 7. Unmistakable HK Circular Hooded Front Sight + Rotating Rear Diopter Drum Sight
-  const fsPostBase = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.026, 0.022), mats.receiverBlack);
-  fsPostBase.position.set(0, 0.036, -0.365);
-  const fsRing = new THREE.Mesh(new THREE.TorusGeometry(0.0135, 0.0024, 10, 20), mats.receiverBlack);
+  // 7. Unmistakable HK Circular Hooded Front Sight + Open Dual-Ear Rear Sight (clear ADS sight picture!)
+  const fsPostBase = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.022, 0.02), mats.receiverBlack);
+  fsPostBase.position.set(0, 0.033, -0.365);
+  const fsRing = new THREE.Mesh(new THREE.TorusGeometry(0.0155, 0.0021, 10, 24), mats.receiverBlack);
   fsRing.position.set(0, 0.056, -0.365);
-  const fsNeedle = new THREE.Mesh(new THREE.BoxGeometry(0.002, 0.014, 0.0025), mats.steelDark);
-  fsNeedle.position.set(0, 0.05, -0.365);
-  const fsTip = new THREE.Mesh(new THREE.BoxGeometry(0.0026, 0.0026, 0.003), mats.tritiumGreen);
+  const fsNeedle = new THREE.Mesh(new THREE.BoxGeometry(0.0018, 0.012, 0.0022), mats.steelDark);
+  fsNeedle.position.set(0, 0.049, -0.365);
+  const fsTip = new THREE.Mesh(new THREE.BoxGeometry(0.0024, 0.0024, 0.0028), mats.tritiumGreen);
   fsTip.position.set(0, 0.056, -0.365);
   root.add(fsPostBase, fsRing, fsNeedle, fsTip);
 
-  // Rotating drum rear diopter sight
-  const rearBase = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.014, 0.028), mats.receiverBlack);
-  rearBase.position.set(0, 0.044, -0.015);
-  const rearDrum = new THREE.Mesh(new THREE.CylinderGeometry(0.0115, 0.0115, 0.014, 14), mats.steelDark);
-  rearDrum.rotation.x = 0.55;
-  rearDrum.position.set(0, 0.054, -0.015);
-  root.add(rearBase, rearDrum);
+  // Low-profile open rear sight base with wide side ears so center sightline is 100% unobstructed when ADS
+  const rearBase = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.009, 0.026), mats.receiverBlack);
+  rearBase.position.set(0, 0.04, -0.025);
+  root.add(rearBase);
+  for (const side of [-1, 1]) {
+    const ear = new THREE.Mesh(new THREE.BoxGeometry(0.0042, 0.012, 0.014), mats.steelDark);
+    ear.position.set(side * 0.011, 0.049, -0.025);
+    const dot = new THREE.Mesh(new THREE.BoxGeometry(0.002, 0.002, 0.002), mats.tritiumGreen);
+    dot.position.set(side * 0.0102, 0.0505, -0.0175);
+    root.add(ear, dot);
+  }
 
   // 8. Slim Curved 30-Round Steel 9mm MP5 Magazine
   const magGroup = new THREE.Group();
@@ -961,7 +965,7 @@ function buildMp5Rig(mats: ViewmodelMaterials, flashTex: THREE.CanvasTexture): W
     ejectPoint,
     flashGroup,
     hipPos: new THREE.Vector3(0.19, -0.15, -0.34),
-    adsPos: new THREE.Vector3(0.0, -0.056, -0.225),
+    adsPos: new THREE.Vector3(0.0, -0.056, -0.245),
     hipRot: new THREE.Euler(0.01, -0.022, 0),
     adsRot: new THREE.Euler(0, 0, 0),
     boltRestZ: 0,

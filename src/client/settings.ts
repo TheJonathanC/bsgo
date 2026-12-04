@@ -27,8 +27,7 @@ export type BindAction =
   | 'flashlight'
   | 'slot1'
   | 'slot2'
-  | 'slot3'
-  | 'slot4';
+  | 'slot3';
 
 export interface CrosshairSettings {
   color: string;
@@ -79,7 +78,6 @@ export const DEFAULT_KEYBINDS: Record<BindAction, string> = {
   slot1: 'Digit1',
   slot2: 'Digit2',
   slot3: 'Digit3',
-  slot4: 'Digit4',
 };
 
 export const BIND_LABELS: Record<BindAction, string> = {
@@ -100,7 +98,6 @@ export const BIND_LABELS: Record<BindAction, string> = {
   slot1: 'Primary',
   slot2: 'Secondary',
   slot3: 'Knife',
-  slot4: 'Grenade slot',
 };
 
 export function sanitizePlayerName(raw: unknown): string {

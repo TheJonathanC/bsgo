@@ -293,7 +293,7 @@ export class MenuHub {
     const binds: Array<[string, string]> = [
       ['WASD', 'Move'],
       ['Q / E', 'Lean'],
-      ['1–4', 'Weapons'],
+      ['1–3', 'Weapons'],
       ['F', 'Quick Knife'],
       ['C', 'Grenade'],
       ['T', 'Flashlight'],
@@ -831,7 +831,7 @@ export class MenuHub {
     wrap.append(
       makeSection('SLOT 1', 'PRIMARY WEAPON', PRIMARY_WEAPONS, 'primary'),
       makeSection('SLOT 2', 'SIDEARM', SECONDARY_WEAPONS, 'secondary'),
-      makeSection('SLOT 4 · C', 'TACTICAL ORDNANCE', GRENADE_WEAPONS, 'grenade'),
+      makeSection('KEY C', 'TACTICAL ORDNANCE', GRENADE_WEAPONS, 'grenade'),
     );
 
     const meleeNote = el('div', 'mh-melee-banner');
