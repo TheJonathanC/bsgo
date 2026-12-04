@@ -1,6 +1,7 @@
 import { PlayerInput, WeaponId, clamp } from '../sim';
 import {
   NetPlayerSnapshot,
+  WEAPON_CODE_COUNT,
   codeToTeam,
   codeToWeaponId,
   teamToCode,
@@ -109,10 +110,11 @@ export function encodeSnapshotPacket(
     // Pack team (bit 0) + alive (bit 1) + weapon (bits 2..3) + flags (bits 4..7) into 1 byte?
     // Even cleaner: byte+1 = (team & 1) | ((alive ? 1 : 0) << 1) | ((weaponCode & 3) << 2) | ((flags & 0xf) << 4)
     // and byte+2 = hp (0..255), byte+3 = crouch (0..100)
+    const wCode = weaponIdToCode(p.weapon);
     const packedState =
       (teamToCode(p.team) & 1) |
       ((p.alive ? 1 : 0) << 1) |
-      ((weaponIdToCode(p.weapon) & 3) << 2) |
+      ((wCode & 3) << 2) |
       ((p.flags & 0x0f) << 4);
     dv.setUint8(off + 1, packedState);
     dv.setUint8(off + 2, clamp(Math.round(p.hp), 0, 255));
@@ -129,7 +131,7 @@ export function encodeSnapshotPacket(
     dv.setUint16(off + 22, p.yawQ & 0xffff, true);
     dv.setInt16(off + 24, clamp(p.pitchQ, -32768, 32767), true);
     dv.setInt8(off + 26, clamp(Math.round(p.lean * 100), -100, 100));
-    dv.setUint8(off + 27, 0); // reserved padding for 4-byte alignment
+    dv.setUint8(off + 27, wCode & 0xff);
     off += SNAP_PLAYER_BYTES;
   }
 
@@ -177,7 +179,7 @@ export function decodePacket(data: ArrayBuffer): DecodedPacket | null {
 
       samples.push({
         input: { tick, moveForward, moveRight, yawQ, pitchQ, buttons },
-        weaponSlot: weaponSlot <= 2 ? weaponSlot : 0,
+        weaponSlot: weaponSlot < WEAPON_CODE_COUNT ? weaponSlot : 0,
         interpTick,
       });
       off += INPUT_SAMPLE_BYTES;
@@ -205,7 +207,8 @@ export function decodePacket(data: ArrayBuffer): DecodedPacket | null {
 
       const team = codeToTeam(packedState & 1);
       const alive = ((packedState >> 1) & 1) === 1;
-      const weapon: WeaponId = codeToWeaponId((packedState >> 2) & 3);
+      const fullWeaponCode = dv.getUint8(off + 27);
+      const weapon: WeaponId = codeToWeaponId(fullWeaponCode);
       const flags = (packedState >> 4) & 0x0f;
 
       players.push({

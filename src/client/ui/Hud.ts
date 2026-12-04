@@ -1,4 +1,18 @@
-import { HitZone, MeleeKind, MovementTunables, PlayerState, WEAPONS, WeaponId, WeaponState, len2 } from '../../sim';
+import {
+  GRENADE_WEAPONS,
+  HitZone,
+  MeleeKind,
+  MovementTunables,
+  PRIMARY_WEAPONS,
+  PlayerLoadout,
+  PlayerState,
+  SECONDARY_WEAPONS,
+  WEAPONS,
+  WeaponId,
+  WeaponState,
+  isSniperScopeActive,
+  len2,
+} from '../../sim';
 import { KillFeedEvent, RosterEntry, TeamId } from '../../net/protocol';
 import { APP_VERSION } from '../../version';
 import { NetStatusSnapshot } from '../net/NetClient';
@@ -12,6 +26,7 @@ export interface DeathInfo {
   weapon: WeaponId;
   meleeKind?: MeleeKind;
   headshot: boolean;
+  backstab?: boolean;
   damage: number;
   respawnSec: number;
 }
@@ -29,6 +44,7 @@ export interface HudCallbacks {
   onOpenSettings: () => void;
   onSelectMap: (mapId: MapId) => void;
   onChangePlayerName: (name: string) => void;
+  onChangeLoadout: (loadout: PlayerLoadout) => void;
   onHostRoom: () => void;
   onJoinRoom: (code: string) => void;
   onLeaveRoom: () => void;
@@ -48,20 +64,24 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text 
 }
 
 function weaponLabel(weapon: WeaponId, meleeKind?: MeleeKind): string {
-  if (meleeKind === 'bonk') return 'MELEE';
-  if (meleeKind) return WEAPONS.knife.name;
+  if (meleeKind && meleeKind !== 'none') return WEAPONS.knife.name;
   return WEAPONS[weapon].name;
 }
 
 export class Hud {
-  // Crosshair & hit feedback
+  // Crosshair, scope & combat overlays
   private readonly crosshairEl: HTMLDivElement;
   private readonly chTop: HTMLDivElement;
   private readonly chBottom: HTMLDivElement;
   private readonly chLeft: HTMLDivElement;
   private readonly chRight: HTMLDivElement;
   private readonly chDot: HTMLDivElement;
+  private readonly scopeOverlayEl: HTMLDivElement;
+  private readonly scopeZoomEl: HTMLDivElement;
+  private readonly flashOverlayEl: HTMLDivElement;
   private readonly hitmarkerEl: HTMLDivElement;
+  private readonly meleeChargeTrackEl: HTMLDivElement;
+  private readonly meleeChargeFillEl: HTMLDivElement;
   private readonly damageVignetteEl: HTMLDivElement;
   private readonly hitDirLayerEl: HTMLDivElement;
 
@@ -72,7 +92,7 @@ export class Hud {
   private readonly healthValEl: HTMLDivElement;
   private readonly healthFillEl: HTMLDivElement;
   private readonly weaponNameEl: HTMLDivElement;
-  private readonly slotEls: Record<WeaponId, HTMLSpanElement>;
+  private readonly slotEls: Record<1 | 2 | 3 | 4, HTMLSpanElement>;
   private readonly ammoRowEl: HTMLDivElement;
   private readonly ammoMagEl: HTMLSpanElement;
   private readonly ammoResEl: HTMLSpanElement;
@@ -102,6 +122,7 @@ export class Hud {
   private readonly nameInput: HTMLInputElement;
   private readonly mapRowEl: HTMLDivElement;
   private readonly mapButtons = new Map<MapId, HTMLButtonElement>();
+  private readonly loadoutButtons = new Map<string, HTMLButtonElement>();
   private readonly lobbyEl: HTMLDivElement;
   private readonly roomEl: HTMLDivElement;
   private readonly roomCodeEl: HTMLSpanElement;
@@ -124,6 +145,8 @@ export class Hud {
 
   private hitmarkerHideTimer: number | null = null;
   private damageFlashAlpha = 0;
+  private flashBlindTimer = 0;
+  private flashBlindMax = 1;
   private readonly hitDirs: HitDirEntry[] = [];
   private deathTimerRemaining = 0;
 
@@ -141,10 +164,44 @@ export class Hud {
     this.chDot = el('div', 'ch-dot');
     this.crosshairEl.append(this.chTop, this.chBottom, this.chLeft, this.chRight, this.chDot);
 
+    this.scopeOverlayEl = el('div', 'scope-overlay hidden');
+    this.scopeOverlayEl.innerHTML = `
+      <svg class="scope-svg" viewBox="0 0 1000 1000" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <mask id="bsgo-scope-mask">
+            <rect width="1000" height="1000" fill="white"/>
+            <circle cx="500" cy="500" r="340" fill="black"/>
+          </mask>
+        </defs>
+        <rect width="1000" height="1000" fill="#05070a" mask="url(#bsgo-scope-mask)"/>
+        <circle cx="500" cy="500" r="340" fill="none" stroke="rgba(18,22,28,0.95)" stroke-width="10"/>
+        <line x1="160" y1="500" x2="840" y2="500" stroke="rgba(12,15,20,0.92)" stroke-width="1.6"/>
+        <line x1="500" y1="160" x2="500" y2="840" stroke="rgba(12,15,20,0.92)" stroke-width="1.6"/>
+        <line x1="160" y1="500" x2="365" y2="500" stroke="#0b0d10" stroke-width="5"/>
+        <line x1="635" y1="500" x2="840" y2="500" stroke="#0b0d10" stroke-width="5"/>
+        <line x1="500" y1="635" x2="500" y2="840" stroke="#0b0d10" stroke-width="5"/>
+        <g stroke="rgba(12,15,20,0.9)" stroke-width="2">
+          <line x1="420" y1="493" x2="420" y2="507"/><line x1="460" y1="495" x2="460" y2="505"/>
+          <line x1="540" y1="495" x2="540" y2="505"/><line x1="580" y1="493" x2="580" y2="507"/>
+          <line x1="493" y1="420" x2="507" y2="420"/><line x1="495" y1="460" x2="505" y2="460"/>
+          <line x1="495" y1="540" x2="505" y2="540"/><line x1="493" y1="580" x2="507" y2="580"/>
+        </g>
+        <circle cx="500" cy="500" r="2.2" fill="#ff3b47"/>
+      </svg>
+    `;
+    this.scopeZoomEl = el('div', 'scope-zoom', '2.6×');
+    this.scopeOverlayEl.appendChild(this.scopeZoomEl);
+
+    this.flashOverlayEl = el('div', 'flash-overlay');
+
     this.hitmarkerEl = el('div', 'hitmarker');
     for (const pos of ['tl', 'tr', 'bl', 'br']) {
       this.hitmarkerEl.appendChild(el('span', `hm-tick hm-${pos}`));
     }
+
+    this.meleeChargeTrackEl = el('div', 'melee-charge');
+    this.meleeChargeFillEl = el('div', 'melee-charge-fill');
+    this.meleeChargeTrackEl.appendChild(this.meleeChargeFillEl);
 
     this.damageVignetteEl = el('div', 'damage-vignette');
     this.hitDirLayerEl = el('div', 'hit-dir-layer');
@@ -169,11 +226,12 @@ export class Hud {
     this.weaponNameEl = el('div', 'hud-kicker');
     const slotsEl = el('div', 'hud-slots');
     this.slotEls = {
-      rifle: el('span', 'hud-slot', '1'),
-      pistol: el('span', 'hud-slot', '2'),
-      knife: el('span', 'hud-slot', '3'),
+      1: el('span', 'hud-slot', '1'),
+      2: el('span', 'hud-slot', '2'),
+      3: el('span', 'hud-slot', '3'),
+      4: el('span', 'hud-slot', '4'),
     };
-    slotsEl.append(this.slotEls.rifle, this.slotEls.pistol, this.slotEls.knife);
+    slotsEl.append(this.slotEls[1], this.slotEls[2], this.slotEls[3], this.slotEls[4]);
     weaponHead.append(this.weaponNameEl, slotsEl);
     this.ammoRowEl = el('div', 'hud-ammo');
     this.ammoMagEl = el('span', 'hud-ammo-mag', '30');
@@ -263,6 +321,43 @@ export class Hud {
     }
     this.setMapSelection(initialMap);
 
+    // Quick Loadout selector (Primary / Secondary / Grenade)
+    const loadoutSection = el('div', 'menu-section loadout-mini');
+    loadoutSection.appendChild(el('div', 'menu-label', 'Loadout'));
+
+    const buildLoadoutRow = <T extends string>(
+      groupKey: 'primary' | 'secondary' | 'grenade',
+      items: readonly T[],
+      labelFn: (id: T) => string,
+    ): HTMLDivElement => {
+      const row = el('div', 'segmented segmented-compact');
+      for (const item of items) {
+        const b = el('button', 'seg seg-sm', labelFn(item));
+        b.addEventListener('click', () => {
+          const next: PlayerLoadout = { ...this.settings.loadout, [groupKey]: item };
+          this.settings.loadout = next;
+          this.syncLoadoutButtons(next);
+          callbacks.onChangeLoadout(next);
+        });
+        this.loadoutButtons.set(`${groupKey}:${item}`, b);
+        row.appendChild(b);
+      }
+      return row;
+    };
+
+    loadoutSection.append(
+      buildLoadoutRow('primary', PRIMARY_WEAPONS, (id) =>
+        id === 'remington870' ? '870' : WEAPONS[id].name,
+      ),
+      buildLoadoutRow('secondary', SECONDARY_WEAPONS, (id) =>
+        id === 'deagle' ? 'Deagle' : 'Glock 17',
+      ),
+      buildLoadoutRow('grenade', GRENADE_WEAPONS, (id) =>
+        id === 'frag' ? 'Frag' : id === 'smoke' ? 'Smoke' : 'Flash',
+      ),
+    );
+    this.syncLoadoutButtons(settings.loadout);
+
     // Lobby: host / join (shown when not in a room)
     this.lobbyEl = el('div', 'menu-section');
     this.hostBtn = el('button', 'btn', 'Host game');
@@ -328,7 +423,17 @@ export class Hud {
     settingsBtn.addEventListener('click', callbacks.onOpenSettings);
     footer.append(settingsBtn);
 
-    panel.append(brand, this.nameInput, this.playBtn, this.mapRowEl, this.lobbyEl, this.roomEl, this.statusEl, footer);
+    panel.append(
+      brand,
+      this.nameInput,
+      this.playBtn,
+      this.mapRowEl,
+      loadoutSection,
+      this.lobbyEl,
+      this.roomEl,
+      this.statusEl,
+      footer,
+    );
 
     this.controlsEl = el('div', 'menu-controls');
     const version = el('div', 'menu-version', APP_VERSION);
@@ -336,9 +441,12 @@ export class Hud {
     this.menuEl.append(panel, this.controlsEl, version);
 
     root.append(
+      this.scopeOverlayEl,
       this.damageVignetteEl,
+      this.flashOverlayEl,
       this.crosshairEl,
       this.hitmarkerEl,
+      this.meleeChargeTrackEl,
       this.hitDirLayerEl,
       this.hudEl,
       this.deathOverlayEl,
@@ -348,6 +456,13 @@ export class Hud {
 
     this.applySettings(settings);
     this.setPaused(true);
+  }
+
+  private syncLoadoutButtons(loadout: PlayerLoadout): void {
+    for (const [key, btn] of this.loadoutButtons) {
+      const [group, id] = key.split(':') as ['primary' | 'secondary' | 'grenade', string];
+      btn.classList.toggle('active', loadout[group] === id);
+    }
   }
 
   // -----------------------------------------------------------------------
@@ -365,6 +480,8 @@ export class Hud {
     this.menuEl.classList.toggle('hidden', !paused);
     this.hudEl.classList.toggle('hidden', !this.started || paused);
     this.crosshairEl.classList.toggle('hidden', paused);
+    this.meleeChargeTrackEl.classList.toggle('hidden', paused);
+    if (paused) this.scopeOverlayEl.classList.add('hidden');
     this.nameInput.classList.toggle('hidden', this.inRoom);
     this.refreshScoreboard();
   }
@@ -455,9 +572,10 @@ export class Hud {
       ['Jump', k(kb.jump)],
       ['Reload', k(kb.reload)],
       ['Crouch', k(kb.crouch)],
-      ['Weapons', `${k(kb.slot1)} ${k(kb.slot2)} ${k(kb.slot3)}`],
-      ['Walk', k(kb.walk)],
-      ['Melee', k(kb.melee)],
+      ['Slots', `${k(kb.slot1)} ${k(kb.slot2)} ${k(kb.slot3)} ${k(kb.slot4)}`],
+      ['Grenade', k(kb.grenade)],
+      ['Quick Melee', k(kb.melee)],
+      ['Inspect', k(kb.inspect)],
       ['Lean', `${k(kb.leanLeft)} / ${k(kb.leanRight)}`],
       ['Scores', 'TAB'],
     ];
@@ -467,11 +585,20 @@ export class Hud {
       row.append(el('span', 'ctl-label', label), el('span', 'ctl-keys', keys));
       this.controlsEl.appendChild(row);
     }
+    this.syncLoadoutButtons(settings.loadout);
   }
 
   // -----------------------------------------------------------------------
   // Combat feedback
   // -----------------------------------------------------------------------
+
+  triggerFlashBlind(durationSec: number): void {
+    const dur = Math.max(0.2, Math.min(3.5, durationSec));
+    if (dur > this.flashBlindTimer) {
+      this.flashBlindTimer = dur;
+      this.flashBlindMax = dur;
+    }
+  }
 
   pushKillFeed(event: KillFeedEvent): void {
     const row = el('div', 'kf-row');
@@ -482,7 +609,8 @@ export class Hud {
       el('span', `kf-name ${event.attackerTeam}`, event.attackerName),
       el('span', 'kf-weapon', weaponLabel(event.weapon, event.meleeKind)),
     );
-    if (event.headshot) row.appendChild(el('span', 'kf-hs', 'HS'));
+    if (event.backstab) row.appendChild(el('span', 'kf-hs', 'BACKSTAB'));
+    else if (event.headshot) row.appendChild(el('span', 'kf-hs', 'HS'));
     row.appendChild(el('span', `kf-name ${event.victimTeam}`, event.victimName));
 
     this.killFeedEl.prepend(row);
@@ -500,11 +628,11 @@ export class Hud {
     if (this.hitDirs.length > 6) this.hitDirs.shift()?.el.remove();
   }
 
-  triggerHitmarker(zone: HitZone, killed: boolean): void {
+  triggerHitmarker(zone: HitZone, killed: boolean, critical = false): void {
     this.hitmarkerEl.classList.remove('visible', 'headshot', 'kill');
     void this.hitmarkerEl.offsetWidth;
     this.hitmarkerEl.classList.add('visible');
-    if (zone === 'head') this.hitmarkerEl.classList.add('headshot');
+    if (zone === 'head' || critical) this.hitmarkerEl.classList.add('headshot');
     if (killed) this.hitmarkerEl.classList.add('kill');
 
     if (this.hitmarkerHideTimer !== null) window.clearTimeout(this.hitmarkerHideTimer);
@@ -516,8 +644,9 @@ export class Hud {
   showDeathScreen(info: DeathInfo): void {
     this.deathKillerEl.textContent = info.killerName;
     this.deathKillerEl.className = `death-killer ${info.killerTeam}`;
-    this.deathMetaEl.textContent = info.headshot
-      ? `${weaponLabel(info.weapon, info.meleeKind)} · Headshot`
+    const tag = info.backstab ? 'Backstab' : info.headshot ? 'Headshot' : '';
+    this.deathMetaEl.textContent = tag
+      ? `${weaponLabel(info.weapon, info.meleeKind)} · ${tag}`
       : weaponLabel(info.weapon, info.meleeKind);
     this.deathTimerRemaining = Math.max(0.5, info.respawnSec);
     this.deathTimerEl.textContent = this.deathTimerRemaining.toFixed(1);
@@ -526,6 +655,8 @@ export class Hud {
 
   hideDeathScreen(): void {
     this.deathTimerRemaining = 0;
+    this.flashBlindTimer = 0;
+    this.flashOverlayEl.style.opacity = '0';
     this.deathOverlayEl.classList.add('hidden');
   }
 
@@ -535,6 +666,17 @@ export class Hud {
     const lowHpBase = alive && hp > 0 && hp < 35 ? ((35 - hp) / 35) * 0.34 : 0;
     const vignetteOpacity = alive ? Math.min(0.95, Math.max(this.damageFlashAlpha, lowHpBase)) : 0;
     this.damageVignetteEl.style.opacity = vignetteOpacity.toFixed(3);
+
+    // M84 Flashbang whiteout fade
+    if (this.flashBlindTimer > 0) {
+      this.flashBlindTimer = Math.max(0, this.flashBlindTimer - frameSec);
+      const frac = this.flashBlindTimer / Math.max(0.2, this.flashBlindMax);
+      // Stay solidly blinded for initial ~45% of duration then smoothly clear
+      const alpha = frac > 0.55 ? 0.98 : Math.min(0.98, (frac / 0.55) ** 1.15);
+      this.flashOverlayEl.style.opacity = alive ? alpha.toFixed(3) : '0';
+    } else {
+      this.flashOverlayEl.style.opacity = '0';
+    }
 
     // Directional hit indicators, rotated relative to the live camera yaw
     if (this.hitDirs.length > 0) {
@@ -561,6 +703,7 @@ export class Hud {
     // Death screen countdown
     if (!alive) {
       this.crosshairEl.style.visibility = 'hidden';
+      this.scopeOverlayEl.classList.add('hidden');
       this.deathOverlayEl.classList.remove('hidden');
       this.deathTimerRemaining = Math.max(0, this.deathTimerRemaining - frameSec);
       this.deathTimerEl.textContent = this.deathTimerRemaining > 0.05 ? this.deathTimerRemaining.toFixed(1) : '';
@@ -585,24 +728,32 @@ export class Hud {
   }
 
   // -----------------------------------------------------------------------
-  // Per-frame weapon / crosshair
+  // Per-frame weapon / crosshair / sniper scope
   // -----------------------------------------------------------------------
 
   update(state: PlayerState, weapon: WeaponState, tunables: MovementTunables): void {
     const hSpeed = len2(state.vx, state.vz);
     const isAccurate = state.grounded && hSpeed <= tunables.accurateSpeedThreshold;
 
-    const spec = WEAPONS[weapon.active];
-    const slot = weapon.slots[weapon.active];
+    const displayWeaponId = weapon.meleeReturnWeapon ?? weapon.active;
+    const spec = WEAPONS[displayWeaponId];
+    const slot = weapon.slots[displayWeaponId];
     this.weaponNameEl.textContent = spec.name;
-    this.slotEls.rifle.classList.toggle('active', weapon.active === 'rifle');
-    this.slotEls.pistol.classList.toggle('active', weapon.active === 'pistol');
-    this.slotEls.knife.classList.toggle('active', weapon.active === 'knife');
+    this.slotEls[1].classList.toggle('active', spec.slot === 1);
+    this.slotEls[2].classList.toggle('active', spec.slot === 2);
+    this.slotEls[3].classList.toggle('active', spec.slot === 3);
+    this.slotEls[4].classList.toggle('active', spec.slot === 4);
 
     const reloading = weapon.reloadTimerSec > 0 && weapon.reloadDurationSec > 0;
     if (spec.isMeleeOnly) {
       this.ammoRowEl.classList.add('hidden');
       this.reloadHintEl.textContent = '';
+    } else if (spec.isGrenade) {
+      this.ammoRowEl.classList.remove('hidden');
+      this.ammoMagEl.textContent = String(slot.ammoInMag);
+      this.ammoResEl.textContent = '';
+      this.ammoMagEl.classList.toggle('low', slot.ammoInMag === 0);
+      this.reloadHintEl.textContent = slot.ammoInMag > 0 ? 'LMB Throw · RMB Lob' : 'Empty';
     } else {
       this.ammoRowEl.classList.remove('hidden');
       this.ammoMagEl.textContent = String(slot.ammoInMag);
@@ -621,7 +772,24 @@ export class Hud {
       this.reloadTrackEl.classList.remove('active');
     }
 
-    this.updateCrosshair(weapon.currentSpreadDeg, isAccurate, weapon.adsFraction);
+    // Heavy knife stab charge bar under crosshair
+    const charging = weapon.active === 'knife' && weapon.meleeChargeFrac > 0.02;
+    this.meleeChargeTrackEl.classList.toggle('active', charging);
+    this.meleeChargeTrackEl.classList.toggle('full', weapon.meleeChargeFrac >= 0.98);
+    if (charging) {
+      this.meleeChargeFillEl.style.width = `${(weapon.meleeChargeFrac * 100).toFixed(1)}%`;
+    }
+
+    // Full-screen AWM telescopic scope overlay
+    const scoped = !this.paused && isSniperScopeActive(weapon);
+    this.scopeOverlayEl.classList.toggle('hidden', !scoped);
+    if (scoped) {
+      const zoomVal = weapon.scopeZoomStage === 1 ? spec.adsZoomAlt : spec.adsZoom;
+      this.scopeZoomEl.textContent = `${zoomVal.toFixed(1)}×  ·  Scroll Zoom`;
+      this.crosshairEl.style.opacity = '0';
+    } else {
+      this.updateCrosshair(weapon.currentSpreadDeg, isAccurate, weapon.adsFraction);
+    }
   }
 
   private updateCrosshair(spreadDeg: number, isAccurate: boolean, adsFraction: number): void {

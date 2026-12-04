@@ -146,7 +146,8 @@ export class EffectsManager {
     c.bounces = 0;
     c.pos.copy(origin);
 
-    const sideSpeed = (weaponId === 'rifle' ? 2.4 : 1.8) + Math.random() * 0.9;
+    const isHeavy = weaponId === 'ak47' || weaponId === 'awm' || weaponId === 'remington870';
+    const sideSpeed = (isHeavy ? 2.4 : 1.8) + Math.random() * 0.9;
     const upSpeed = 1.15 + Math.random() * 0.6;
     const backSpeed = -0.35 + (Math.random() - 0.5) * 0.4;
 
@@ -318,6 +319,101 @@ export class EffectsManager {
       gravity: -0.35,
       age: 0,
       duration: 0.65,
+    });
+  }
+
+  /**
+   * Dramatic M67 Frag Grenade explosion: fiery core flash, scorching debris chunks, and rising dark blast smoke.
+   */
+  spawnExplosion(pos: THREE.Vector3): void {
+    // Fiery expanding blast flash
+    const flashMat = new THREE.MeshBasicMaterial({
+      color: 0xffa43b,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+    });
+    const flashMesh = new THREE.Mesh(this.smokeGeo, flashMat);
+    flashMesh.position.copy(pos).add(new THREE.Vector3(0, 0.25, 0));
+    flashMesh.scale.setScalar(18);
+    this.scene.add(flashMesh);
+    this.particles.push({
+      mesh: flashMesh,
+      mat: flashMat,
+      vel: new THREE.Vector3(0, 1.4, 0),
+      gravity: -4.0,
+      age: 0,
+      duration: 0.28,
+    });
+
+    // Dark billowing blast smoke puffs
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + Math.random() * 0.4;
+      const mat = new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? 0x2a2d33 : 0x454952,
+        transparent: true,
+        opacity: 0.65,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.smokeGeo, mat);
+      mesh.position.copy(pos).add(new THREE.Vector3(Math.cos(a) * 0.4, 0.35, Math.sin(a) * 0.4));
+      mesh.scale.setScalar(12 + Math.random() * 8);
+      this.scene.add(mesh);
+      this.particles.push({
+        mesh,
+        mat,
+        vel: new THREE.Vector3(Math.cos(a) * (1.8 + Math.random() * 1.4), 2.2 + Math.random() * 2.0, Math.sin(a) * (1.8 + Math.random() * 1.4)),
+        gravity: -0.8,
+        age: 0,
+        duration: 1.05 + Math.random() * 0.35,
+      });
+    }
+
+    // Hot shrapnel sparks & flying debris
+    for (let i = 0; i < 18; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: i < 10 ? 0xffd166 : 0x3f434a,
+        transparent: true,
+        opacity: 0.95,
+      });
+      const mesh = new THREE.Mesh(this.particleGeo, mat);
+      mesh.position.copy(pos).add(new THREE.Vector3(0, 0.2, 0));
+      mesh.scale.setScalar(1.6 + Math.random() * 1.4);
+      this.scene.add(mesh);
+      const a = Math.random() * Math.PI * 2;
+      const spd = 4.5 + Math.random() * 9.0;
+      this.particles.push({
+        mesh,
+        mat,
+        vel: new THREE.Vector3(Math.cos(a) * spd, 3.5 + Math.random() * 6.5, Math.sin(a) * spd),
+        gravity: 16.0,
+        age: 0,
+        duration: 0.48 + Math.random() * 0.32,
+      });
+    }
+  }
+
+  /**
+   * Bright M84 Flashbang detonation pop burst.
+   */
+  spawnFlashPop(pos: THREE.Vector3): void {
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 1.0,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(this.smokeGeo, mat);
+    mesh.position.copy(pos).add(new THREE.Vector3(0, 0.2, 0));
+    mesh.scale.setScalar(22);
+    this.scene.add(mesh);
+    this.particles.push({
+      mesh,
+      mat,
+      vel: new THREE.Vector3(0, 0.2, 0),
+      gravity: -2.0,
+      age: 0,
+      duration: 0.22,
     });
   }
 

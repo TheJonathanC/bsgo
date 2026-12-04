@@ -14,14 +14,26 @@ export class SoundEngine {
   private volume = 0.7;
 
   // Pre-rendered acoustic sample buffers (multiple seeded variants for organic sprays)
-  private rifleShots: AudioBuffer[] = [];
-  private pistolShots: AudioBuffer[] = [];
+  private ak47Shots: AudioBuffer[] = [];
+  private awmShots: AudioBuffer[] = [];
+  private shotgunShots: AudioBuffer[] = [];
+  private mp5Shots: AudioBuffer[] = [];
+  private glockShots: AudioBuffer[] = [];
+  private deagleShots: AudioBuffer[] = [];
   private magOutRifle: AudioBuffer | null = null;
   private magInRifle: AudioBuffer | null = null;
   private rackRifle: AudioBuffer | null = null;
   private magOutPistol: AudioBuffer | null = null;
   private magInPistol: AudioBuffer | null = null;
   private rackPistol: AudioBuffer | null = null;
+  private shellInBuf: AudioBuffer | null = null;
+  private pumpRackBuf: AudioBuffer | null = null;
+  private boltCycleBuf: AudioBuffer | null = null;
+  private grenadeBounceBuf: AudioBuffer | null = null;
+  private fragBoomBuf: AudioBuffer | null = null;
+  private smokePopBuf: AudioBuffer | null = null;
+  private flashBangBuf: AudioBuffer | null = null;
+  private flashRingBuf: AudioBuffer | null = null;
   private dryFireBuf: AudioBuffer | null = null;
   private equipBuf: AudioBuffer | null = null;
   private hitBodyBuf: AudioBuffer | null = null;
@@ -30,6 +42,8 @@ export class SoundEngine {
   private meleeSwingBuf: AudioBuffer | null = null;
   private meleeBonkBuf: AudioBuffer | null = null;
   private meleeSlashHitBuf: AudioBuffer | null = null;
+  private meleeBackstabBuf: AudioBuffer | null = null;
+  private meleeChargeReadyBuf: AudioBuffer | null = null;
   private footsteps: Record<SurfaceType, AudioBuffer[]> = {
     concrete: [],
     metal: [],
@@ -102,11 +116,28 @@ export class SoundEngine {
     src.start(this.ctx.currentTime + delaySec);
   }
 
+  private getShotBank(weaponId: WeaponId): { bank: AudioBuffer[]; gain: number } {
+    switch (weaponId) {
+      case 'awm':
+        return { bank: this.awmShots, gain: 1.05 };
+      case 'remington870':
+        return { bank: this.shotgunShots, gain: 1.02 };
+      case 'mp5':
+        return { bank: this.mp5Shots, gain: 0.82 };
+      case 'deagle':
+        return { bank: this.deagleShots, gain: 0.98 };
+      case 'glock17':
+        return { bank: this.glockShots, gain: 0.85 };
+      default:
+        return { bank: this.ak47Shots, gain: 0.95 };
+    }
+  }
+
   playGunshot(weaponId: WeaponId): void {
-    const bank = weaponId === 'rifle' ? this.rifleShots : this.pistolShots;
+    const { bank, gain } = this.getShotBank(weaponId);
     if (bank.length === 0) return;
     const buf = bank[this.shotCursor++ % bank.length]!;
-    this.playBuffer(buf, weaponId === 'rifle' ? 0.95 : 0.85, 0.975, 1.025);
+    this.playBuffer(buf, gain, 0.975, 1.025);
   }
 
   /**
@@ -115,13 +146,13 @@ export class SoundEngine {
    */
   playRemoteGunshot(weaponId: WeaponId, distanceM: number, pan: number): void {
     if (!this.ctx || !this.compressor || this.volume <= 0.001 || this.ctx.state !== 'running') return;
-    const bank = weaponId === 'rifle' ? this.rifleShots : this.pistolShots;
+    const { bank, gain } = this.getShotBank(weaponId);
     if (bank.length === 0) return;
     const buf = bank[this.shotCursor++ % bank.length]!;
 
     const dist = Math.max(1, distanceM);
-    const atten = Math.min(0.88, Math.max(0.08, 1 / (1 + dist * 0.055)));
-    const gainLevel = atten * (weaponId === 'rifle' ? 0.92 : 0.8);
+    const atten = Math.min(0.92, Math.max(0.08, 1 / (1 + dist * 0.05)));
+    const gainLevel = atten * gain * 0.95;
 
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
@@ -149,9 +180,6 @@ export class SoundEngine {
     src.start(this.ctx.currentTime);
   }
 
-  /**
-   * Plays visceral impact audio when the local player takes damage.
-   */
   playDamaged(headshot: boolean): void {
     if (headshot) {
       this.playBuffer(this.meleeBonkBuf, 0.95, 1.18, 1.26);
@@ -172,17 +200,57 @@ export class SoundEngine {
   }
 
   playEquip(weaponId: WeaponId): void {
-    this.playBuffer(this.equipBuf, weaponId === 'rifle' ? 0.55 : 0.45, 0.95, 1.06);
+    const isHeavy = weaponId === 'ak47' || weaponId === 'awm' || weaponId === 'remington870';
+    this.playBuffer(this.equipBuf, isHeavy ? 0.55 : 0.45, isHeavy ? 0.9 : 1.0, isHeavy ? 0.98 : 1.08);
   }
 
   playReloadCue(cue: ReloadCue, weaponId: WeaponId): void {
-    const isRifle = weaponId === 'rifle';
+    if (cue === 'shell_in') {
+      this.playBuffer(this.shellInBuf, 0.72, 0.96, 1.06);
+      return;
+    }
+    if (cue === 'pump_rack') {
+      this.playBuffer(this.pumpRackBuf, 0.82, 0.96, 1.04, 0.14);
+      return;
+    }
+    if (cue === 'bolt_cycle') {
+      this.playBuffer(this.boltCycleBuf, 0.8, 0.97, 1.03, 0.22);
+      return;
+    }
+    const isRifle = weaponId === 'ak47' || weaponId === 'awm' || weaponId === 'mp5';
     if (cue === 'mag_out') {
       this.playBuffer(isRifle ? this.magOutRifle : this.magOutPistol, 0.65, 0.97, 1.03);
     } else if (cue === 'mag_in') {
       this.playBuffer(isRifle ? this.magInRifle : this.magInPistol, 0.72, 0.97, 1.03);
     } else {
       this.playBuffer(isRifle ? this.rackRifle : this.rackPistol, 0.72, 0.97, 1.03);
+    }
+  }
+
+  playGrenadeThrow(): void {
+    this.playBuffer(this.meleeSwingBuf, 0.52, 1.15, 1.28);
+  }
+
+  playGrenadeBounce(distanceM: number): void {
+    const atten = Math.min(0.8, Math.max(0.08, 1 / (1 + distanceM * 0.12)));
+    this.playBuffer(this.grenadeBounceBuf, atten * 0.7, 0.92, 1.12);
+  }
+
+  playFragExplosion(distanceM: number): void {
+    const atten = Math.min(1.0, Math.max(0.14, 1 / (1 + distanceM * 0.04)));
+    this.playBuffer(this.fragBoomBuf, atten * 1.15, 0.94, 1.04);
+  }
+
+  playSmokePop(distanceM: number): void {
+    const atten = Math.min(0.95, Math.max(0.12, 1 / (1 + distanceM * 0.06)));
+    this.playBuffer(this.smokePopBuf, atten * 0.85, 0.96, 1.04);
+  }
+
+  playFlashBang(distanceM: number, blindSec = 0): void {
+    const atten = Math.min(1.0, Math.max(0.15, 1 / (1 + distanceM * 0.05)));
+    this.playBuffer(this.flashBangBuf, atten * 1.05, 0.97, 1.03);
+    if (blindSec > 0.6) {
+      this.playBuffer(this.flashRingBuf, Math.min(0.45, blindSec * 0.14), 0.99, 1.01, 0.04);
     }
   }
 
@@ -198,16 +266,21 @@ export class SoundEngine {
     this.playBuffer(this.killConfirmBuf, 0.58, 0.99, 1.01, 0.02);
   }
 
-  playMeleeSwing(heavy: boolean): void {
-    this.playBuffer(this.meleeSwingBuf, heavy ? 0.72 : 0.54, heavy ? 0.82 : 1.02, heavy ? 0.9 : 1.12);
+  playMeleeSwing(heavy: boolean, chargeFrac = 0): void {
+    const rate = heavy ? 0.78 - chargeFrac * 0.12 : 1.04;
+    this.playBuffer(this.meleeSwingBuf, heavy ? 0.78 + chargeFrac * 0.15 : 0.56, rate - 0.04, rate + 0.05);
   }
 
-  playMeleeHit(isBonk: boolean, heavy: boolean): void {
-    if (isBonk) {
-      this.playBuffer(this.meleeBonkBuf, 0.95, 0.94, 1.05);
-    } else {
-      this.playBuffer(this.meleeSlashHitBuf, heavy ? 0.92 : 0.76, heavy ? 0.86 : 1.0, heavy ? 0.94 : 1.08);
+  playMeleeHit(heavy: boolean, backstab = false): void {
+    if (backstab) {
+      this.playBuffer(this.meleeBackstabBuf, 1.0, 0.98, 1.03);
+      return;
     }
+    this.playBuffer(this.meleeSlashHitBuf, heavy ? 0.96 : 0.78, heavy ? 0.84 : 1.0, heavy ? 0.92 : 1.08);
+  }
+
+  playMeleeChargeReady(): void {
+    this.playBuffer(this.meleeChargeReadyBuf, 0.44, 0.99, 1.02);
   }
 
   playFootstep(surface: SurfaceType): void {
@@ -235,9 +308,12 @@ export class SoundEngine {
   private buildAllBuffers(ctx: AudioContext): void {
     const sr = ctx.sampleRate;
 
-    // 4 subtle noise variants per weapon so rapid auto sprays feel alive and non-repetitive
-    this.rifleShots = [11, 29, 53, 89].map((seed) => this.synthRifleShot(ctx, sr, seed));
-    this.pistolShots = [17, 41, 71, 101].map((seed) => this.synthPistolShot(ctx, sr, seed));
+    this.ak47Shots = [11, 29, 53, 89].map((seed) => this.synthRifleShot(ctx, sr, seed));
+    this.awmShots = [19, 43].map((seed) => this.synthAwmShot(ctx, sr, seed));
+    this.shotgunShots = [23, 61].map((seed) => this.synthShotgunShot(ctx, sr, seed));
+    this.mp5Shots = [13, 37, 67, 97].map((seed) => this.synthMp5Shot(ctx, sr, seed));
+    this.glockShots = [17, 41, 71, 101].map((seed) => this.synthPistolShot(ctx, sr, seed));
+    this.deagleShots = [31, 73].map((seed) => this.synthDeagleShot(ctx, sr, seed));
 
     this.magOutRifle = this.synthMagOut(ctx, sr, true);
     this.magInRifle = this.synthMagIn(ctx, sr, true);
@@ -245,6 +321,14 @@ export class SoundEngine {
     this.magOutPistol = this.synthMagOut(ctx, sr, false);
     this.magInPistol = this.synthMagIn(ctx, sr, false);
     this.rackPistol = this.synthBoltRack(ctx, sr, false);
+    this.shellInBuf = this.synthClickBurst(ctx, sr, 0.08, 1650, 900, 0.85);
+    this.pumpRackBuf = this.synthPumpRack(ctx, sr);
+    this.boltCycleBuf = this.synthBoltCycle(ctx, sr);
+    this.grenadeBounceBuf = this.synthClickBurst(ctx, sr, 0.065, 2900, 1750, 0.72);
+    this.fragBoomBuf = this.synthFragExplosion(ctx, sr);
+    this.smokePopBuf = this.synthSmokePop(ctx, sr);
+    this.flashBangBuf = this.synthFlashBang(ctx, sr);
+    this.flashRingBuf = this.synthFlashRing(ctx, sr);
 
     this.dryFireBuf = this.synthClickBurst(ctx, sr, 0.04, 2400, 1200, 0.7);
     this.equipBuf = this.synthEquip(ctx, sr);
@@ -254,6 +338,8 @@ export class SoundEngine {
     this.meleeSwingBuf = this.synthMeleeSwing(ctx, sr);
     this.meleeBonkBuf = this.synthMeleeBonk(ctx, sr);
     this.meleeSlashHitBuf = this.synthMeleeSlashHit(ctx, sr);
+    this.meleeBackstabBuf = this.synthMeleeBackstab(ctx, sr);
+    this.meleeChargeReadyBuf = this.synthMeleeChargeReady(ctx, sr);
 
     const surfaces: SurfaceType[] = ['concrete', 'metal', 'wood', 'gravel', 'grass'];
     for (const s of surfaces) {
@@ -754,6 +840,297 @@ export class SoundEngine {
       const s = Math.tanh((slice + impact) * 1.05);
       l[i] = s;
       r[i] = s;
+    }
+    return buf;
+  }
+
+  private synthMeleeBackstab(ctx: AudioContext, sr: number): AudioBuffer {
+    const dur = 0.24;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(2, len, sr);
+    const l = buf.getChannelData(0);
+    const r = buf.getChannelData(1);
+    const rand = makePrng(704);
+    let lp = 0;
+    let subPhase = 0;
+    let steelPhase1 = 0;
+    let steelPhase2 = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const n = rand() * 2 - 1;
+      lp += (n - lp) * 0.34;
+      // Deep lethal sub punch + crisp blade pierce + resonant steel critical ring
+      subPhase += (Math.PI * 2 * (95 * Math.exp(-t * 24) + 36)) / sr;
+      steelPhase1 += (Math.PI * 2 * 2240) / sr;
+      steelPhase2 += (Math.PI * 2 * 3580) / sr;
+      const sub = Math.sin(subPhase) * Math.exp(-t * 32) * 0.9;
+      const pierce = (n - lp) * Math.exp(-t * 95) * 0.95;
+      const ring =
+        (Math.sin(steelPhase1) * 0.42 + Math.sin(steelPhase2) * 0.24) *
+        Math.exp(-t * 24) *
+        (1 - Math.exp(-t * 400));
+      const s = Math.tanh((sub + pierce + ring) * 1.12);
+      l[i] = s;
+      r[i] = s;
+    }
+    return buf;
+  }
+
+  private synthMeleeChargeReady(ctx: AudioContext, sr: number): AudioBuffer {
+    const dur = 0.14;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    let p1 = 0;
+    let p2 = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      p1 += (Math.PI * 2 * 1860) / sr;
+      p2 += (Math.PI * 2 * 2790) / sr;
+      const env = Math.exp(-t * 32) * (1 - Math.exp(-t * 600));
+      d[i] = (Math.sin(p1) * 0.55 + Math.sin(p2) * 0.35) * env * 0.65;
+    }
+    return buf;
+  }
+
+  /** Thunderous .338 Lapua AWM sniper boom + supersonic crack + long canyon tail */
+  private synthAwmShot(ctx: AudioContext, sr: number, seed: number): AudioBuffer {
+    const dur = 0.65;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(2, len, sr);
+    const outL = buf.getChannelData(0);
+    const outR = buf.getChannelData(1);
+    const rand = makePrng(seed + 801);
+    let lpL = 0;
+    let lpR = 0;
+    let subPhase = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const nL = rand() * 2 - 1;
+      const nR = rand() * 2 - 1;
+      const nMono = (nL + nR) * 0.5;
+      const crack = Math.tanh(nMono * 5.0) * Math.exp(-t * 190) * 1.25;
+      subPhase += (Math.PI * 2 * (38 + 82 * Math.exp(-t * 95))) / sr;
+      const sub = Math.sin(subPhase) * Math.exp(-t * 16) * 1.35;
+      const cut = 0.025 + 0.22 * Math.exp(-t * 9);
+      lpL += (nL - lpL) * cut;
+      lpR += (nR - lpR) * cut;
+      const tailEnv = Math.exp(-t * 5.5) * (1 - Math.exp(-t * 250));
+      outL[i] = Math.tanh((crack + sub + lpL * tailEnv * 1.15) * 0.85);
+      outR[i] = Math.tanh((crack + sub + lpR * tailEnv * 1.15) * 0.85);
+    }
+    return buf;
+  }
+
+  /** Heavy 12-gauge Remington 870 shotgun blast */
+  private synthShotgunShot(ctx: AudioContext, sr: number, seed: number): AudioBuffer {
+    const dur = 0.44;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(2, len, sr);
+    const outL = buf.getChannelData(0);
+    const outR = buf.getChannelData(1);
+    const rand = makePrng(seed + 811);
+    let lpL = 0;
+    let lpR = 0;
+    let subPhase = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const nL = rand() * 2 - 1;
+      const nR = rand() * 2 - 1;
+      const nMono = (nL + nR) * 0.5;
+      const blast = Math.tanh(nMono * 4.5) * Math.exp(-t * 95) * 1.2;
+      subPhase += (Math.PI * 2 * (44 + 75 * Math.exp(-t * 120))) / sr;
+      const sub = Math.sin(subPhase) * Math.exp(-t * 26) * 1.3;
+      const cut = 0.04 + 0.28 * Math.exp(-t * 14);
+      lpL += (nL - lpL) * cut;
+      lpR += (nR - lpR) * cut;
+      const tail = Math.exp(-t * 10) * 0.9;
+      outL[i] = Math.tanh((blast + sub + lpL * tail) * 0.88);
+      outR[i] = Math.tanh((blast + sub + lpR * tail) * 0.88);
+    }
+    return buf;
+  }
+
+  /** Tight, punchy high-RPM 9mm MP5 SMG burst pop */
+  private synthMp5Shot(ctx: AudioContext, sr: number, seed: number): AudioBuffer {
+    const dur = 0.16;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(2, len, sr);
+    const outL = buf.getChannelData(0);
+    const outR = buf.getChannelData(1);
+    const rand = makePrng(seed + 821);
+    let lp = 0;
+    let subPhase = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const n = rand() * 2 - 1;
+      subPhase += (Math.PI * 2 * (88 + 90 * Math.exp(-t * 240))) / sr;
+      lp += (n - lp) * 0.34;
+      const snap = Math.tanh(n * 3.0) * Math.exp(-t * 360) * 0.9;
+      const pop = (lp * 0.9 + Math.sin(subPhase) * 0.45) * Math.exp(-t * 52);
+      const s = Math.tanh((snap + pop) * 0.88);
+      outL[i] = s;
+      outR[i] = s;
+    }
+    return buf;
+  }
+
+  /** Roaring .50 AE Desert Eagle heavy hand-cannon boom */
+  private synthDeagleShot(ctx: AudioContext, sr: number, seed: number): AudioBuffer {
+    const dur = 0.4;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(2, len, sr);
+    const outL = buf.getChannelData(0);
+    const outR = buf.getChannelData(1);
+    const rand = makePrng(seed + 831);
+    let lpL = 0;
+    let lpR = 0;
+    let subPhase = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const nL = rand() * 2 - 1;
+      const nR = rand() * 2 - 1;
+      const nMono = (nL + nR) * 0.5;
+      const crack = Math.tanh(nMono * 4.4) * Math.exp(-t * 210) * 1.2;
+      subPhase += (Math.PI * 2 * (52 + 95 * Math.exp(-t * 140))) / sr;
+      const sub = Math.sin(subPhase) * Math.exp(-t * 32) * 1.15;
+      const cut = 0.035 + 0.22 * Math.exp(-t * 12);
+      lpL += (nL - lpL) * cut;
+      lpR += (nR - lpR) * cut;
+      const tail = Math.exp(-t * 11) * 0.85;
+      outL[i] = Math.tanh((crack + sub + lpL * tail) * 0.88);
+      outR[i] = Math.tanh((crack + sub + lpR * tail) * 0.88);
+    }
+    return buf;
+  }
+
+  /** Classic two-part chik-chak Remington 870 pump rack */
+  private synthPumpRack(ctx: AudioContext, sr: number): AudioBuffer {
+    const dur = 0.34;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    const rand = makePrng(841);
+    let lp = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const n = rand() * 2 - 1;
+      lp += (n - lp) * 0.32;
+      const p1 = t < 0.14 ? Math.exp(-t * 45) * (1 - Math.exp(-t * 450)) : 0;
+      const t2 = t - 0.16;
+      const p2 = t2 > 0 ? Math.exp(-t2 * 50) * (1 - Math.exp(-t2 * 500)) : 0;
+      d[i] = Math.tanh((lp * 1.3 + n * 0.45) * (p1 + p2 * 1.15));
+    }
+    return buf;
+  }
+
+  /** Crisp 3-stage steel AWM bolt lift-pull-lock cycle */
+  private synthBoltCycle(ctx: AudioContext, sr: number): AudioBuffer {
+    const dur = 0.52;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    const rand = makePrng(842);
+    let lp = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const n = rand() * 2 - 1;
+      lp += (n - lp) * 0.38;
+      const envAt = (start: number, decay: number): number => {
+        const dt = t - start;
+        return dt > 0 ? Math.exp(-dt * decay) * (1 - Math.exp(-dt * 600)) : 0;
+      };
+      const lift = envAt(0.0, 95) * 0.65;
+      const pull = envAt(0.11, 55) * 0.85;
+      const push = envAt(0.28, 52) * 0.9;
+      const lock = envAt(0.41, 110) * 0.75;
+      d[i] = Math.tanh((lp + n * 0.35) * (lift + pull + push + lock));
+    }
+    return buf;
+  }
+
+  /** Seismic M67 Frag Grenade explosion */
+  private synthFragExplosion(ctx: AudioContext, sr: number): AudioBuffer {
+    const dur = 1.05;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(2, len, sr);
+    const outL = buf.getChannelData(0);
+    const outR = buf.getChannelData(1);
+    const rand = makePrng(851);
+    let lpL = 0;
+    let lpR = 0;
+    let subPhase = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const nL = rand() * 2 - 1;
+      const nR = rand() * 2 - 1;
+      subPhase += (Math.PI * 2 * (30 + 55 * Math.exp(-t * 24))) / sr;
+      const sub = Math.sin(subPhase) * Math.exp(-t * 5.2) * 1.4;
+      const crack = Math.tanh((nL + nR) * 2.8) * Math.exp(-t * 55) * 1.1;
+      const cut = 0.018 + 0.16 * Math.exp(-t * 4.5);
+      lpL += (nL - lpL) * cut;
+      lpR += (nR - lpR) * cut;
+      const rumble = Math.exp(-t * 3.1) * 1.35;
+      outL[i] = Math.tanh((sub + crack + lpL * rumble) * 0.88);
+      outR[i] = Math.tanh((sub + crack + lpR * rumble) * 0.88);
+    }
+    return buf;
+  }
+
+  /** Pressurized M18 Smoke canister pop & expanding gas hiss */
+  private synthSmokePop(ctx: AudioContext, sr: number): AudioBuffer {
+    const dur = 0.95;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(2, len, sr);
+    const outL = buf.getChannelData(0);
+    const outR = buf.getChannelData(1);
+    const rand = makePrng(852);
+    let lpL = 0;
+    let lpR = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const nL = rand() * 2 - 1;
+      const nR = rand() * 2 - 1;
+      const pop = (nL + nR) * 0.5 * Math.exp(-t * 75) * 0.9;
+      lpL += (nL - lpL) * 0.22;
+      lpR += (nR - lpR) * 0.22;
+      const hissEnv = (1 - Math.exp(-t * 25)) * Math.exp(-t * 2.2);
+      outL[i] = Math.tanh((pop + lpL * hissEnv * 0.85) * 0.8);
+      outR[i] = Math.tanh((pop + lpR * hissEnv * 0.85) * 0.8);
+    }
+    return buf;
+  }
+
+  /** Concussive M84 Flashbang crack */
+  private synthFlashBang(ctx: AudioContext, sr: number): AudioBuffer {
+    const dur = 0.42;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(2, len, sr);
+    const outL = buf.getChannelData(0);
+    const outR = buf.getChannelData(1);
+    const rand = makePrng(853);
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const n = rand() * 2 - 1;
+      const snap = Math.tanh(n * 6.0) * Math.exp(-t * 48);
+      outL[i] = snap * 0.92;
+      outR[i] = snap * 0.92;
+    }
+    return buf;
+  }
+
+  /** Subtle tinnitus ring after direct flashbang hit */
+  private synthFlashRing(ctx: AudioContext, sr: number): AudioBuffer {
+    const dur = 2.2;
+    const len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    let phase = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      phase += (Math.PI * 2 * 4420) / sr;
+      const env = Math.min(1, t / 0.06) * Math.exp(-t * 1.45);
+      d[i] = Math.sin(phase) * env * 0.22;
     }
     return buf;
   }

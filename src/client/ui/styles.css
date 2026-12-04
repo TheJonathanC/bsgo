@@ -122,6 +122,90 @@ canvas {
 .hm-bl { transform: translate(-13px, 9px) rotate(-45deg); }
 .hm-br { transform: translate(7px, 9px) rotate(45deg); }
 
+.melee-charge {
+  position: fixed;
+  left: 50%;
+  top: calc(50% + 26px);
+  width: 56px;
+  height: 4px;
+  transform: translateX(-50%);
+  background: rgba(11, 13, 16, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 2px;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 12;
+  transition: opacity 0.08s ease;
+}
+
+.melee-charge.active {
+  opacity: 1;
+}
+
+.melee-charge-fill {
+  height: 100%;
+  width: 0%;
+  background: #5ef2c2;
+  transition: background-color 0.08s ease;
+}
+
+.melee-charge.full {
+  border-color: rgba(255, 176, 46, 0.75);
+  box-shadow: 0 0 8px rgba(255, 176, 46, 0.45);
+}
+
+.melee-charge.full .melee-charge-fill {
+  background: var(--warn);
+}
+
+.scope-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9;
+}
+
+.scope-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.scope-zoom {
+  position: fixed;
+  left: 50%;
+  bottom: 14%;
+  transform: translateX(-50%);
+  font-family: var(--mono);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  color: rgba(242, 243, 245, 0.72);
+  text-shadow: var(--hud-shadow);
+}
+
+.flash-overlay {
+  position: fixed;
+  inset: 0;
+  background: #ffffff;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 15;
+}
+
+.loadout-mini {
+  gap: 6px !important;
+}
+
+.segmented-compact {
+  gap: 3px;
+}
+
+.seg-sm {
+  font-size: 11px !important;
+  padding: 5px 4px !important;
+}
+
 .damage-vignette {
   position: fixed;
   inset: 0;

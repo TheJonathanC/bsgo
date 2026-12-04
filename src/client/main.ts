@@ -1,13 +1,24 @@
 import * as THREE from 'three';
 import './ui/styles.css';
 import {
+  ActiveGrenade,
+  ActiveSmokeCloud,
   BeanDummy,
+  HitZone,
+  SMOKE_DURATION_SEC,
+  SMOKE_RADIUS,
   SeededRng,
+  ShotEvent,
   TICK_DT,
   WEAPONS,
   World,
+  applyLoadoutToWeaponState,
+  applyMeleeLunge,
+  applyWeaponCameraPunch,
   clamp,
   clonePlayerState,
+  computeFlashBlindSec,
+  computeFragSplashDamage,
   createDefaultTunables,
   createInitialPlayerState,
   createInitialWeaponState,
@@ -15,17 +26,25 @@ import {
   createTacticalArenaMap,
   createTacticalMapDummies,
   createTestBoxMap,
+  createThrownGrenade,
+  findMeleeLungeTarget,
+  getActiveAdsZoom,
   getCameraPose,
   getCameraRecoilOffsetRad,
+  getLogicalSelectedWeapon,
   getWeaponMoveSpeedScale,
   interpolatePlayerState,
   len2,
+  markMeleeHitResolved,
   raycastWorld,
+  refillGrenadeAmmo,
   refillReserveAmmo,
   resolveHitscanShot,
   resolveMeleeAttack,
+  stepGrenades,
   stepPlayer,
   stepRangeDummies,
+  stepSmokeClouds,
   stepWeapon,
 } from '../sim';
 import { ReliableMessage } from '../net/protocol';
@@ -89,10 +108,16 @@ function bootstrap(): void {
 
   let prevState = makeSpawnState();
   let currState = clonePlayerState(prevState);
-  let currWeapon = createInitialWeaponState('rifle');
+  let currWeapon = createInitialWeaponState(settings.loadout.primary, settings.loadout);
   let simTick = 0;
   let accumulator = 0;
   let lastFrameMs = performance.now();
+
+  // Client visual + solo-sim active thrown grenades & smoke clouds
+  const activeGrenades: ActiveGrenade[] = [];
+  const activeSmokeClouds: ActiveSmokeCloud[] = [];
+  let nextLocalGrenadeId = 1;
+  let soloGrenadeRefillTimerSec = 0;
 
   // Continuous Source-style stair camera smoother + landing dip + run FOV kick + death fall anim
   let smoothCameraFeetY = currState.y;
@@ -120,7 +145,7 @@ function bootstrap(): void {
     fresh.yaw = yaw;
     prevState = fresh;
     currState = clonePlayerState(fresh);
-    currWeapon = createInitialWeaponState('rifle');
+    currWeapon = createInitialWeaponState(settings.loadout.primary, settings.loadout);
     smoothCameraFeetY = currState.y;
     landDipY = 0;
     landDipVel = 0;
@@ -140,6 +165,8 @@ function bootstrap(): void {
     const next = buildMapBundle(mapId);
     world = next.world;
     dummies = next.dummies;
+    activeGrenades.length = 0;
+    activeSmokeClouds.length = 0;
     effects.clearDecals();
     renderer.loadWorld(world, dummies);
     hud.setMapSelection(mapId);
@@ -187,13 +214,14 @@ function bootstrap(): void {
       }
     } else if (msg.type === 'melee') {
       if (msg.attackerId !== localId) {
-        const isHeavy = msg.kind === 'bonk' || msg.kind === 'stab';
-        sound.playMeleeSwing(isHeavy);
+        const isHeavy = msg.kind === 'stab';
         if (msg.hitWorld) {
           hitPointScratch.set(msg.hx, msg.hy, msg.hz);
           hitNormalScratch.set(msg.nx, msg.ny, msg.nz);
           effects.spawnImpact(hitPointScratch, hitNormalScratch, msg.surface, false);
-          sound.playMeleeHit(msg.kind === 'bonk', isHeavy);
+          sound.playMeleeHit(isHeavy, false);
+        } else {
+          sound.playMeleeSwing(isHeavy, msg.chargeFrac ?? 0);
         }
       }
     } else if (msg.type === 'hit') {
@@ -203,19 +231,27 @@ function bootstrap(): void {
 
       if (msg.attackerId === localId) {
         if (msg.meleeKind) {
-          sound.playMeleeHit(msg.meleeKind === 'bonk', msg.meleeKind !== 'slash');
+          const isBackstab = Boolean(msg.backstab);
+          sound.playMeleeHit(msg.meleeKind === 'stab', isBackstab);
+          applyWeaponCameraPunch(currWeapon, isBackstab ? -14 : -7, msg.meleeKind === 'stab' ? 4 : 8);
         }
-        if (msg.zone === 'head') sound.playHitHead();
+        if (!msg.meleeKind && msg.zone === 'head') sound.playHitHead();
         else if (!msg.meleeKind) sound.playHitBody();
         if (msg.killed) sound.playKillConfirm();
 
-        hud.triggerHitmarker(msg.zone, msg.killed);
+        hud.triggerHitmarker(msg.zone, msg.killed, Boolean(msg.backstab));
       } else if (msg.victimId === localId) {
-        const isHs = msg.zone === 'head';
-        hud.triggerDamageTaken(msg.ax, msg.az, msg.damage, isHs);
-        sound.playDamaged(isHs);
-        // Visceral camera impact flinch
-        landDipVel -= isHs ? 1.55 : 0.95;
+        const isHs = !msg.meleeKind && msg.zone === 'head';
+        const isCrit = isHs || Boolean(msg.backstab);
+        hud.triggerDamageTaken(msg.ax, msg.az, msg.damage, isCrit);
+        sound.playDamaged(isCrit);
+        // Visceral camera impact flinch + melee hitstun punch
+        landDipVel -= isCrit ? 1.65 : msg.meleeKind ? 1.35 : 0.95;
+        if (msg.meleeKind) {
+          const yaw = input.getLiveYaw();
+          const sideDot = (msg.ax - currState.x) * Math.cos(yaw) + (msg.az - currState.z) * -Math.sin(yaw);
+          applyWeaponCameraPunch(currWeapon, msg.backstab ? 18 : 11, sideDot >= 0 ? -16 : 16);
+        }
 
         if (msg.killed) {
           sound.playDeath();
@@ -230,6 +266,7 @@ function bootstrap(): void {
             weapon: msg.weapon,
             meleeKind: msg.meleeKind,
             headshot: isHs,
+            backstab: msg.backstab,
             damage: msg.damage,
             respawnSec: 3.0,
           });
@@ -237,6 +274,57 @@ function bootstrap(): void {
       }
     } else if (msg.type === 'kill') {
       hud.pushKillFeed(msg.event);
+    } else if (msg.type === 'grenade_spawn') {
+      activeGrenades.push({
+        id: msg.id,
+        kind: msg.kind,
+        ownerId: msg.ownerId,
+        ownerTeam: msg.ownerTeam,
+        x: msg.x,
+        y: msg.y,
+        z: msg.z,
+        vx: msg.vx,
+        vy: msg.vy,
+        vz: msg.vz,
+        fuseSec: msg.fuseSec,
+        bounces: 0,
+        settled: false,
+      });
+      sound.playGrenadeThrow();
+    } else if (msg.type === 'grenade_detonate') {
+      const idx = activeGrenades.findIndex((g) => g.id === msg.id);
+      if (idx >= 0) activeGrenades.splice(idx, 1);
+
+      const dist = Math.hypot(msg.x - currState.x, msg.y - (currState.y + 1.2), msg.z - currState.z);
+      hitPointScratch.set(msg.x, msg.y, msg.z);
+      if (msg.kind === 'frag') {
+        effects.spawnExplosion(hitPointScratch);
+        sound.playFragExplosion(dist);
+        if (dist < 14) {
+          const shake = clamp(1 - dist / 14, 0, 1);
+          applyWeaponCameraPunch(currWeapon, -shake * 9, (Math.random() - 0.5) * shake * 10);
+          landDipVel -= shake * 1.1;
+        }
+      } else if (msg.kind === 'smoke') {
+        activeSmokeClouds.push({
+          id: msg.id,
+          x: msg.x,
+          y: msg.y,
+          z: msg.z,
+          radius: SMOKE_RADIUS,
+          remainingSec: SMOKE_DURATION_SEC,
+          maxDurationSec: SMOKE_DURATION_SEC,
+        });
+        sound.playSmokePop(dist);
+      } else if (msg.kind === 'flash') {
+        effects.spawnFlashPop(hitPointScratch);
+        sound.playFlashBang(dist, 0);
+      }
+    } else if (msg.type === 'flash_blind') {
+      if (msg.victimId === localId && msg.durationSec > 0.1) {
+        hud.triggerFlashBlind(msg.durationSec);
+        sound.playFlashBang(1, msg.durationSec);
+      }
     }
   };
 
@@ -310,11 +398,20 @@ function bootstrap(): void {
       settings.playerName = name;
       saveSettings(settings);
     },
+    onChangeLoadout: (loadout) => {
+      settings.loadout = { ...loadout };
+      saveSettings(settings);
+      currWeapon = applyLoadoutToWeaponState(currWeapon, settings.loadout);
+      input.updateSettings(settings);
+      net.setLocalLoadout(settings.loadout);
+    },
     onHostRoom: () => {
-      void net.startHosting(world, currentMapId, settings.playerName, currentSpawnSide).catch(() => {});
+      void net
+        .startHosting(world, currentMapId, settings.playerName, currentSpawnSide, settings.loadout)
+        .catch(() => {});
     },
     onJoinRoom: (code) => {
-      void net.joinRoom(code, settings.playerName).catch(() => {});
+      void net.joinRoom(code, settings.playerName, settings.loadout).catch(() => {});
     },
     onLeaveRoom: () => {
       void net.leaveSession();
@@ -330,35 +427,13 @@ function bootstrap(): void {
     }
   });
 
-  function spawnLocalFireVfx(
-    shot: { weaponId: 'rifle' | 'pistol' | 'knife'; rayPitchOffsetRad: number; rayYawOffsetRad: number; isTracer: boolean; smokeWisp: boolean },
-    checkDummies: boolean,
-  ): void {
+  function spawnLocalFireVfx(shot: ShotEvent, checkDummies: boolean): void {
     sound.playGunshot(shot.weaponId);
     viewmodel.triggerFire(shot.weaponId);
 
     const baseYaw = input.getLiveYaw();
     const basePitch = input.getLivePitch();
-    const shotPitch = basePitch + shot.rayPitchOffsetRad;
-    const shotYaw = baseYaw + shot.rayYawOffsetRad;
-
     const eyePose = getCameraPose(currState, tunables, baseYaw, basePitch);
-    const cosP = Math.cos(shotPitch);
-    const dirX = -Math.sin(shotYaw) * cosP;
-    const dirY = Math.sin(shotPitch);
-    const dirZ = -Math.cos(shotYaw) * cosP;
-
-    const hit = resolveHitscanShot(
-      eyePose.x,
-      eyePose.y,
-      eyePose.z,
-      dirX,
-      dirY,
-      dirZ,
-      shot.weaponId,
-      world,
-      checkDummies ? dummies : [],
-    );
 
     renderer.camera.position.set(eyePose.x, eyePose.y, eyePose.z);
     renderer.camera.rotation.set(basePitch, baseYaw, eyePose.roll, 'YXZ');
@@ -372,27 +447,65 @@ function bootstrap(): void {
     camFwdScratch.set(0, 0, -1).applyQuaternion(renderer.camera.quaternion);
 
     effects.spawnCasing(ejectWorldScratch, camRightScratch, camUpScratch, camFwdScratch, shot.weaponId);
-
-    hitPointScratch.set(hit.x, hit.y, hit.z);
-    hitNormalScratch.set(hit.nx, hit.ny, hit.nz);
-
-    if (shot.isTracer) {
-      effects.spawnTracer(muzzleWorldScratch, hitPointScratch);
-    }
     if (shot.smokeWisp) {
       effects.spawnBarrelSmoke(muzzleWorldScratch);
     }
 
-    if (hit.hitKind === 'world') {
-      effects.spawnImpact(hitPointScratch, hitNormalScratch, hit.surface, false);
-      effects.spawnBulletDecal(hitPointScratch, hitNormalScratch);
-    } else if (checkDummies && hit.hitKind === 'dummy' && hit.hitZone) {
-      effects.spawnImpact(hitPointScratch, hitNormalScratch, 'concrete', true);
-      if (hit.hitZone === 'head') sound.playHitHead();
-      else sound.playHitBody();
-      if (hit.killed) sound.playKillConfirm();
+    const pellets =
+      shot.pellets.length > 0
+        ? shot.pellets
+        : [{ rayPitchOffsetRad: shot.rayPitchOffsetRad, rayYawOffsetRad: shot.rayYawOffsetRad }];
 
-      hud.triggerHitmarker(hit.hitZone, hit.killed);
+    let bestDummyZone: HitZone | null = null;
+    let anyDummyKilled = false;
+
+    for (let i = 0; i < pellets.length; i++) {
+      const pellet = pellets[i]!;
+      const shotPitch = basePitch + pellet.rayPitchOffsetRad;
+      const shotYaw = baseYaw + pellet.rayYawOffsetRad;
+      const cosP = Math.cos(shotPitch);
+      const dirX = -Math.sin(shotYaw) * cosP;
+      const dirY = Math.sin(shotPitch);
+      const dirZ = -Math.cos(shotYaw) * cosP;
+
+      const hit = resolveHitscanShot(
+        eyePose.x,
+        eyePose.y,
+        eyePose.z,
+        dirX,
+        dirY,
+        dirZ,
+        shot.weaponId,
+        world,
+        checkDummies ? dummies : [],
+      );
+
+      hitPointScratch.set(hit.x, hit.y, hit.z);
+      hitNormalScratch.set(hit.nx, hit.ny, hit.nz);
+
+      if (shot.isTracer && (i === 0 || i % 2 === 0)) {
+        effects.spawnTracer(muzzleWorldScratch, hitPointScratch);
+      }
+
+      if (hit.hitKind === 'world') {
+        if (i < 4 || pellets.length === 1) {
+          effects.spawnImpact(hitPointScratch, hitNormalScratch, hit.surface, false);
+        }
+        effects.spawnBulletDecal(hitPointScratch, hitNormalScratch);
+      } else if (checkDummies && hit.hitKind === 'dummy' && hit.hitZone) {
+        effects.spawnImpact(hitPointScratch, hitNormalScratch, 'concrete', true);
+        if (hit.hitZone === 'head' || !bestDummyZone) {
+          bestDummyZone = hit.hitZone;
+        }
+        if (hit.killed) anyDummyKilled = true;
+      }
+    }
+
+    if (bestDummyZone) {
+      if (bestDummyZone === 'head') sound.playHitHead();
+      else sound.playHitBody();
+      if (anyDummyKilled) sound.playKillConfirm();
+      hud.triggerHitmarker(bestDummyZone, anyDummyKilled);
     }
   }
 
@@ -411,7 +524,7 @@ function bootstrap(): void {
       prevState = currState;
       simTick++;
 
-      input.setWeaponContext(currWeapon.active, currWeapon.adsFraction);
+      input.setWeaponContext(getLogicalSelectedWeapon(currWeapon), currWeapon.adsFraction, currWeapon.loadout);
       const { input: tickInput, weaponCmd } = input.sampleTickInput(simTick);
 
       if (netMode === 'host') {
@@ -427,46 +540,50 @@ function bootstrap(): void {
           if (wEvents.equipped) sound.playEquip(wEvents.equipped);
           if (wEvents.dryFire) sound.playDryFire();
           if (wEvents.reloadCue) sound.playReloadCue(wEvents.reloadCue, currWeapon.active);
+          if (wEvents.meleeChargeReady) sound.playMeleeChargeReady();
 
           if (wEvents.shot) {
             // Exact spray pattern + recoil + movement/jump inaccuracy from HostServer!
             spawnLocalFireVfx(wEvents.shot, useDummies);
           }
 
-          if (wEvents.melee) {
+          if (wEvents.meleeStarted) {
+            const started = wEvents.meleeStarted;
+            sound.playMeleeSwing(started.kind === 'stab', started.chargeFrac);
+          }
+
+          if (wEvents.melee && useDummies) {
             const melee = wEvents.melee;
-            const isHeavy = melee.kind === 'bonk' || melee.kind === 'stab';
-            sound.playMeleeSwing(isHeavy);
-            if (useDummies) {
-              const baseYaw = input.getLiveYaw();
-              const basePitch = input.getLivePitch();
-              const eyePose = getCameraPose(currState, tunables, baseYaw, basePitch);
-              const cosP = Math.cos(basePitch);
-              const hit = resolveMeleeAttack(
-                eyePose.x,
-                eyePose.y,
-                eyePose.z,
-                -Math.sin(baseYaw) * cosP,
-                Math.sin(basePitch),
-                -Math.cos(baseYaw) * cosP,
-                melee,
-                world,
-                dummies,
-              );
-              if (hit.hitKind === 'dummy' && hit.hitZone) {
-                hitPointScratch.set(hit.x, hit.y, hit.z);
-                hitNormalScratch.set(hit.nx, hit.ny, hit.nz);
-                effects.spawnImpact(hitPointScratch, hitNormalScratch, 'concrete', true);
-                sound.playMeleeHit(melee.kind === 'bonk', isHeavy);
-                if (hit.hitZone === 'head') sound.playHitHead();
-                if (hit.killed) sound.playKillConfirm();
-                hud.triggerHitmarker(hit.hitZone, hit.killed);
-              } else if (hit.hitKind === 'world') {
-                hitPointScratch.set(hit.x, hit.y, hit.z);
-                hitNormalScratch.set(hit.nx, hit.ny, hit.nz);
-                effects.spawnImpact(hitPointScratch, hitNormalScratch, hit.surface, false);
-                sound.playMeleeHit(melee.kind === 'bonk', isHeavy);
-              }
+            const isHeavy = melee.kind === 'stab';
+            const baseYaw = input.getLiveYaw();
+            const basePitch = input.getLivePitch();
+            const eyePose = getCameraPose(currState, tunables, baseYaw, basePitch);
+            const cosP = Math.cos(basePitch);
+            const hit = resolveMeleeAttack(
+              eyePose.x,
+              eyePose.y,
+              eyePose.z,
+              -Math.sin(baseYaw) * cosP,
+              Math.sin(basePitch),
+              -Math.cos(baseYaw) * cosP,
+              melee,
+              world,
+              dummies,
+            );
+            if (hit.hitKind === 'dummy' && hit.hitZone) {
+              markMeleeHitResolved(currWeapon);
+              hitPointScratch.set(hit.x, hit.y, hit.z);
+              hitNormalScratch.set(hit.nx, hit.ny, hit.nz);
+              effects.spawnImpact(hitPointScratch, hitNormalScratch, 'concrete', true);
+              sound.playMeleeHit(isHeavy, Boolean(hit.backstab));
+              applyWeaponCameraPunch(currWeapon, hit.backstab ? -14 : -7, isHeavy ? 4 : 8);
+              if (hit.killed) sound.playKillConfirm();
+              hud.triggerHitmarker(hit.hitZone, hit.killed, Boolean(hit.backstab));
+            } else if (hit.hitKind === 'world' && melee.isFirstActiveTick) {
+              hitPointScratch.set(hit.x, hit.y, hit.z);
+              hitNormalScratch.set(hit.nx, hit.ny, hit.nz);
+              effects.spawnImpact(hitPointScratch, hitNormalScratch, hit.surface, false);
+              sound.playMeleeHit(isHeavy, false);
             }
           }
         }
@@ -494,15 +611,53 @@ function bootstrap(): void {
               tunables,
               simRng,
             )
-          : { state: currWeapon, events: { shot: null, melee: null, reloadStarted: false, reloadEmpty: false, reloadCue: null, dryFire: false, equipped: null } };
+          : {
+              state: currWeapon,
+              events: {
+                shot: null,
+                meleeStarted: null,
+                melee: null,
+                meleeChargeReady: false,
+                grenadeThrown: null,
+                reloadStarted: false,
+                reloadEmpty: false,
+                reloadCue: null,
+                reloadFinished: false,
+                dryFire: false,
+                equipped: null,
+                inspectStarted: false,
+              },
+            };
 
         currWeapon = wRes.state;
         const wEvents = wRes.events;
 
+        if (wEvents.meleeStarted && useDummies) {
+          const started = wEvents.meleeStarted;
+          const baseYaw = input.getLiveYaw();
+          const basePitch = input.getLivePitch();
+          const eyePose = getCameraPose(currState, tunables, baseYaw, basePitch);
+          const cosP = Math.cos(basePitch);
+          const lunge = findMeleeLungeTarget(
+            eyePose.x,
+            eyePose.y,
+            eyePose.z,
+            -Math.sin(baseYaw) * cosP,
+            Math.sin(basePitch),
+            -Math.cos(baseYaw) * cosP,
+            started.lungeMaxRangeM,
+            world,
+            dummies,
+          );
+          if (lunge) {
+            currState = applyMeleeLunge(currState, lunge.dirX, lunge.dirZ, started.lungeSpeed);
+          }
+        }
+
         if (netMode === 'client') {
           currState = net.sendClientInputAndReconcile(
             tickInput,
-            currWeapon.active,
+            getLogicalSelectedWeapon(currWeapon),
             moveScale,
             currState,
             world,
@@ -511,52 +666,179 @@ function bootstrap(): void {
 
         const activeSpec = WEAPONS[currWeapon.active];
         const activeSlot = currWeapon.slots[currWeapon.active];
-        if (!activeSpec.isMeleeOnly && activeSlot.reserveAmmo < activeSpec.magSize && currWeapon.reloadTimerSec <= 0) {
+        if (
+          !activeSpec.isMeleeOnly &&
+          !activeSpec.isGrenade &&
+          activeSlot.reserveAmmo < activeSpec.magSize &&
+          currWeapon.reloadTimerSec <= 0
+        ) {
           refillReserveAmmo(currWeapon);
         }
 
         if (wEvents.equipped) sound.playEquip(wEvents.equipped);
         if (wEvents.dryFire) sound.playDryFire();
         if (wEvents.reloadCue) sound.playReloadCue(wEvents.reloadCue, currWeapon.active);
+        if (wEvents.meleeChargeReady) sound.playMeleeChargeReady();
 
-        if (wEvents.melee) {
-          const melee = wEvents.melee;
-          const isHeavy = melee.kind === 'bonk' || melee.kind === 'stab';
-          sound.playMeleeSwing(isHeavy);
+        if (wEvents.meleeStarted) {
+          const started = wEvents.meleeStarted;
+          sound.playMeleeSwing(started.kind === 'stab', started.chargeFrac);
+        }
 
-          if (useDummies) {
-            const baseYaw = input.getLiveYaw();
-            const basePitch = input.getLivePitch();
-            const eyePose = getCameraPose(currState, tunables, baseYaw, basePitch);
-            const cosP = Math.cos(basePitch);
-            const hit = resolveMeleeAttack(
+        if (wEvents.grenadeThrown && netMode === 'solo') {
+          const thrown = wEvents.grenadeThrown;
+          const baseYaw = input.getLiveYaw();
+          const basePitch = input.getLivePitch();
+          const eyePose = getCameraPose(currState, tunables, baseYaw, basePitch);
+          const cosP = Math.cos(basePitch);
+          activeGrenades.push(
+            createThrownGrenade(
+              nextLocalGrenadeId++,
+              thrown.kind,
+              1,
+              currentSpawnSide,
               eyePose.x,
               eyePose.y,
               eyePose.z,
               -Math.sin(baseYaw) * cosP,
               Math.sin(basePitch),
               -Math.cos(baseYaw) * cosP,
-              melee,
-              world,
-              dummies,
-            );
-            hitPointScratch.set(hit.x, hit.y, hit.z);
-            hitNormalScratch.set(hit.nx, hit.ny, hit.nz);
-            if (hit.hitKind === 'dummy' && hit.hitZone) {
-              effects.spawnImpact(hitPointScratch, hitNormalScratch, 'concrete', true);
-              sound.playMeleeHit(melee.kind === 'bonk', isHeavy);
-              if (hit.hitZone === 'head') sound.playHitHead();
-              if (hit.killed) sound.playKillConfirm();
-              hud.triggerHitmarker(hit.hitZone, hit.killed);
-            } else if (hit.hitKind === 'world') {
-              effects.spawnImpact(hitPointScratch, hitNormalScratch, hit.surface, false);
-              sound.playMeleeHit(melee.kind === 'bonk', isHeavy);
-            }
+              currState.vx,
+              currState.vz,
+              thrown.underhand,
+            ),
+          );
+          sound.playGrenadeThrow();
+          soloGrenadeRefillTimerSec = 3.2;
+        }
+
+        if (wEvents.melee && useDummies) {
+          const melee = wEvents.melee;
+          const isHeavy = melee.kind === 'stab';
+          const baseYaw = input.getLiveYaw();
+          const basePitch = input.getLivePitch();
+          const eyePose = getCameraPose(currState, tunables, baseYaw, basePitch);
+          const cosP = Math.cos(basePitch);
+          const hit = resolveMeleeAttack(
+            eyePose.x,
+            eyePose.y,
+            eyePose.z,
+            -Math.sin(baseYaw) * cosP,
+            Math.sin(basePitch),
+            -Math.cos(baseYaw) * cosP,
+            melee,
+            world,
+            dummies,
+          );
+          hitPointScratch.set(hit.x, hit.y, hit.z);
+          hitNormalScratch.set(hit.nx, hit.ny, hit.nz);
+          if (hit.hitKind === 'dummy' && hit.hitZone) {
+            markMeleeHitResolved(currWeapon);
+            effects.spawnImpact(hitPointScratch, hitNormalScratch, 'concrete', true);
+            sound.playMeleeHit(isHeavy, Boolean(hit.backstab));
+            applyWeaponCameraPunch(currWeapon, hit.backstab ? -14 : -7, isHeavy ? 4 : 8);
+            if (hit.killed) sound.playKillConfirm();
+            hud.triggerHitmarker(hit.hitZone, hit.killed, Boolean(hit.backstab));
+          } else if (hit.hitKind === 'world' && melee.isFirstActiveTick) {
+            effects.spawnImpact(hitPointScratch, hitNormalScratch, hit.surface, false);
+            sound.playMeleeHit(isHeavy, false);
           }
         }
 
         if (wEvents.shot) {
           spawnLocalFireVfx(wEvents.shot, useDummies);
+        }
+      }
+
+      // Step active grenades & smoke clouds (authoritative in solo, visual interpolation in multiplayer)
+      if (activeGrenades.length > 0) {
+        if (netMode !== 'solo') {
+          // Keep visual grenades alive until authoritative 'grenade_detonate' arrives from host
+          for (const g of activeGrenades) {
+            if (g.fuseSec < 0.08) g.fuseSec = 0.08;
+          }
+        }
+        const gRes = stepGrenades(activeGrenades, world, TICK_DT);
+        for (const b of gRes.bounces) {
+          const dist = Math.hypot(b.x - currState.x, b.y - (currState.y + 1.2), b.z - currState.z);
+          sound.playGrenadeBounce(dist);
+        }
+        if (netMode === 'solo') {
+          for (const det of gRes.detonations) {
+            const dist = Math.hypot(det.x - currState.x, det.y - (currState.y + 1.2), det.z - currState.z);
+            hitPointScratch.set(det.x, det.y, det.z);
+            if (det.kind === 'frag') {
+              effects.spawnExplosion(hitPointScratch);
+              sound.playFragExplosion(dist);
+              if (dist < 14) {
+                const shake = clamp(1 - dist / 14, 0, 1);
+                applyWeaponCameraPunch(currWeapon, -shake * 9, (Math.random() - 0.5) * shake * 10);
+                landDipVel -= shake * 1.1;
+              }
+              let hitAnyDummy = false;
+              let killedAnyDummy = false;
+              for (const d of dummies) {
+                if (!d.alive) continue;
+                const dmg = computeFragSplashDamage(det.x, det.y, det.z, d.x, d.y, d.z, world);
+                if (dmg > 0) {
+                  hitAnyDummy = true;
+                  d.hp = Math.max(0, d.hp - dmg);
+                  d.hitFlashSec = 0.16;
+                  if (d.hp <= 0) {
+                    d.alive = false;
+                    d.respawnTimerSec = 2.0;
+                    killedAnyDummy = true;
+                  }
+                }
+              }
+              if (hitAnyDummy) {
+                sound.playHitBody();
+                if (killedAnyDummy) sound.playKillConfirm();
+                hud.triggerHitmarker('body', killedAnyDummy);
+              }
+            } else if (det.kind === 'smoke') {
+              activeSmokeClouds.push({
+                id: det.id,
+                x: det.x,
+                y: det.y,
+                z: det.z,
+                radius: SMOKE_RADIUS,
+                remainingSec: SMOKE_DURATION_SEC,
+                maxDurationSec: SMOKE_DURATION_SEC,
+              });
+              sound.playSmokePop(dist);
+            } else if (det.kind === 'flash') {
+              effects.spawnFlashPop(hitPointScratch);
+              const baseYaw = input.getLiveYaw();
+              const basePitch = input.getLivePitch();
+              const eyePose = getCameraPose(currState, tunables, baseYaw, basePitch);
+              const cosP = Math.cos(basePitch);
+              const blindSec = computeFlashBlindSec(
+                det.x,
+                det.y,
+                det.z,
+                eyePose.x,
+                eyePose.y,
+                eyePose.z,
+                -Math.sin(baseYaw) * cosP,
+                Math.sin(basePitch),
+                -Math.cos(baseYaw) * cosP,
+                world,
+              );
+              sound.playFlashBang(dist, blindSec);
+              if (blindSec > 0.1) hud.triggerFlashBlind(blindSec);
+            }
+          }
+        }
+      }
+      if (activeSmokeClouds.length > 0) {
+        stepSmokeClouds(activeSmokeClouds, TICK_DT);
+      }
+
+      if (netMode === 'solo' && soloGrenadeRefillTimerSec > 0) {
+        soloGrenadeRefillTimerSec -= TICK_DT;
+        if (soloGrenadeRefillTimerSec <= 0) {
+          refillGrenadeAmmo(currWeapon);
         }
       }
 
@@ -639,16 +921,17 @@ function bootstrap(): void {
     const targetSpeedFov = isAliveNow && currWeapon.adsFraction < 0.1 ? Math.min(6.2, speedRatio * 4.5) : 0;
     smoothSpeedFov += (targetSpeedFov - smoothSpeedFov) * (1 - Math.exp(-frameSec * 12));
 
-    const activeSpec = WEAPONS[currWeapon.active];
-    const zoom = isAliveNow ? 1 + (activeSpec.adsZoom - 1) * currWeapon.adsFraction : 1.0;
+    const targetZoom = getActiveAdsZoom(currWeapon);
+    const zoom = isAliveNow ? 1 + (targetZoom - 1) * currWeapon.adsFraction : 1.0;
     renderer.setZoomAndSpeedFov(zoom, smoothSpeedFov);
 
-    // Sync practice dummies OR remote multiplayer beans
+    // Sync practice dummies, remote multiplayer beans, & tactical grenades/smokes
     if (useDummies) {
       renderer.syncDummies(dummies);
     }
     const remotePlayers = net.updateVisualsAndGetRemotePlayers(frameSec, nowMs);
     renderer.syncRemotePlayers(remotePlayers, net.getLocalTeam(), pose, world);
+    renderer.syncProjectiles(activeGrenades, activeSmokeClouds);
 
     effects.update(frameSec);
 

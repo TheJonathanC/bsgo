@@ -1,6 +1,8 @@
 import {
+  DEFAULT_LOADOUT,
   MovementTunables,
   PlayerInput,
+  PlayerLoadout,
   PlayerState,
   WeaponCommand,
   WeaponId,
@@ -24,6 +26,7 @@ import {
   KillFeedEvent,
   NET_PROTOCOL_VERSION,
   NetMapId,
+  NetPlayerFlags,
   NetPlayerSnapshot,
   ReliableMessage,
   RosterEntry,
@@ -40,6 +43,7 @@ export interface InterpolatedRemotePlayer {
   alive: boolean;
   hp: number;
   weapon: WeaponId;
+  meleeActive: boolean;
   x: number;
   y: number;
   z: number;
@@ -214,6 +218,7 @@ export class NetClient {
     mapId: NetMapId,
     playerName: string,
     team: TeamId,
+    loadout: PlayerLoadout = DEFAULT_LOADOUT,
   ): Promise<string> {
     await this.leaveSession();
     this.connecting = true;
@@ -233,20 +238,29 @@ export class NetClient {
       this.localAlive = true;
       this.pingMs = 0;
 
-      this.hostServer = new HostServer(world, mapId, created.code, playerName, team, this.tunables, {
-        sendBinaryTo: (pid, buf) => {
-          this.hostPeers.get(pid)?.sendBinary(buf);
+      this.hostServer = new HostServer(
+        world,
+        mapId,
+        created.code,
+        playerName,
+        team,
+        this.tunables,
+        {
+          sendBinaryTo: (pid, buf) => {
+            this.hostPeers.get(pid)?.sendBinary(buf);
+          },
+          sendReliableTo: (pid, msg) => {
+            this.hostPeers.get(pid)?.sendReliable(msg);
+          },
+          broadcastReliable: (msg) => {
+            for (const peer of this.hostPeers.values()) {
+              peer.sendReliable(msg);
+            }
+          },
+          onLocalEvent: (msg) => this.handleIncomingReliable(msg),
         },
-        sendReliableTo: (pid, msg) => {
-          this.hostPeers.get(pid)?.sendReliable(msg);
-        },
-        broadcastReliable: (msg) => {
-          for (const peer of this.hostPeers.values()) {
-            peer.sendReliable(msg);
-          }
-        },
-        onLocalEvent: (msg) => this.handleIncomingReliable(msg),
-      });
+        loadout,
+      );
 
       this.roster = this.hostServer.getRoster();
       this.connecting = false;
@@ -286,7 +300,11 @@ export class NetClient {
   /**
    * Joins an existing room by 6-char code via /api/join -> WebRTC Offer -> /api/signal -> Answer.
    */
-  async joinRoom(rawCode: string, playerName: string): Promise<void> {
+  async joinRoom(
+    rawCode: string,
+    playerName: string,
+    loadout: PlayerLoadout = DEFAULT_LOADOUT,
+  ): Promise<void> {
     const code = rawCode.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
     if (code.length !== 6) {
       this.statusText = 'Enter a 6-character code.';
@@ -322,6 +340,7 @@ export class NetClient {
             type: 'hello',
             protocol: NET_PROTOCOL_VERSION,
             name: playerName,
+            loadout,
           });
           connectedResolve?.();
         },
@@ -429,6 +448,14 @@ export class NetClient {
       }
     } else if (this.mode === 'client' && this.clientPeer) {
       this.clientPeer.sendReliable({ type: 'swap_team' });
+    }
+  }
+
+  setLocalLoadout(loadout: PlayerLoadout): void {
+    if (this.mode === 'host' && this.hostServer) {
+      this.hostServer.setPlayerLoadout(1, loadout);
+    } else if (this.mode === 'client' && this.clientPeer) {
+      this.clientPeer.sendReliable({ type: 'set_loadout', loadout });
     }
   }
 
@@ -570,6 +597,7 @@ export class NetClient {
           alive: s.alive,
           hp: s.hp,
           weapon: s.weapon,
+          meleeActive: (s.flags & NetPlayerFlags.MELEE) !== 0,
           x: s.x,
           y: s.y,
           z: s.z,
@@ -614,6 +642,7 @@ export class NetClient {
             alive: s.alive,
             hp: s.hp,
             weapon: s.weapon,
+            meleeActive: (s.flags & NetPlayerFlags.MELEE) !== 0,
             x: s.x + s.vx * extrapSec,
             y: s.y + s.vy * extrapSec,
             z: s.z + s.vz * extrapSec,
@@ -643,6 +672,7 @@ export class NetClient {
             alive: b.alive,
             hp: b.hp,
             weapon: b.weapon,
+            meleeActive: (b.flags & NetPlayerFlags.MELEE) !== 0,
             x: a.x + (b.x - a.x) * alpha,
             y: a.y + (b.y - a.y) * alpha,
             z: a.z + (b.z - a.z) * alpha,

@@ -1,6 +1,9 @@
 import {
+  DEFAULT_LOADOUT,
   InputButton,
   PlayerInput,
+  PlayerLoadout,
+  WEAPONS,
   WeaponCommand,
   WeaponId,
   clamp,
@@ -29,6 +32,7 @@ const LOCKED_KEYBOARD_CODES = [
   'KeyE',
   'KeyR',
   'KeyF',
+  'KeyG',
   'KeyC',
   'KeyV',
   'Space',
@@ -42,6 +46,7 @@ const LOCKED_KEYBOARD_CODES = [
   'Digit1',
   'Digit2',
   'Digit3',
+  'Digit4',
   'F3',
 ];
 
@@ -80,8 +85,11 @@ export class InputManager {
   private reloadQueued = false;
   private inspectQueued = false;
   private meleeQueued = false;
+  private grenadeQueued = false;
+  private zoomToggleQueued = false;
   private pendingSwitch: WeaponId | null = null;
-  private currentWeapon: WeaponId = 'rifle';
+  private currentWeapon: WeaponId = 'ak47';
+  private activeLoadout: PlayerLoadout = { ...DEFAULT_LOADOUT };
 
   // Optional rebind capture callback
   private rebindListener: ((code: string) => void) | null = null;
@@ -90,6 +98,7 @@ export class InputManager {
     this.canvas = canvas;
     this.settings = settings;
     this.callbacks = callbacks;
+    this.activeLoadout = { ...settings.loadout };
 
     window.addEventListener('keydown', this.handleKeyDown, { capture: true, passive: false });
     window.addEventListener('keyup', this.handleKeyUp, { capture: true, passive: false });
@@ -107,13 +116,15 @@ export class InputManager {
 
   updateSettings(settings: ClientSettings): void {
     this.settings = settings;
+    this.activeLoadout = { ...settings.loadout };
     if (settings.crouchMode === 'hold') this.crouchToggled = false;
     if (settings.leanMode === 'hold') this.leanToggleState = 0;
   }
 
-  setWeaponContext(activeWeapon: WeaponId, adsFraction: number): void {
+  setWeaponContext(activeWeapon: WeaponId, adsFraction: number, loadout?: PlayerLoadout): void {
     this.currentWeapon = activeWeapon;
     this.adsActiveFraction = adsFraction;
+    if (loadout) this.activeLoadout = loadout;
   }
 
   setOrientation(yaw: number, pitch: number): void {
@@ -308,6 +319,16 @@ export class InputManager {
       this.meleeQueued = false;
     }
 
+    if (this.isActionDown('grenade') || this.grenadeQueued) {
+      buttons |= InputButton.GRENADE;
+      this.grenadeQueued = false;
+    }
+
+    if (this.zoomToggleQueued) {
+      buttons |= InputButton.ZOOM_TOGGLE;
+      this.zoomToggleQueued = false;
+    }
+
     const weaponCmd: WeaponCommand = {
       switchTo: this.pendingSwitch,
       inspect: this.inspectQueued,
@@ -334,7 +355,9 @@ export class InputManager {
     const dx = clamp(e.movementX, -400, 400);
     const dy = clamp(e.movementY, -400, 400);
     const baseRadPerCount = getRadiansPerMouseCount(this.settings);
-    const adsScale = 1 + (this.settings.scopedMultiplier - 1) * this.adsActiveFraction;
+    const spec = WEAPONS[this.currentWeapon];
+    const scopeSensDamp = spec.hasScopeOverlay ? 1 - this.adsActiveFraction * 0.55 : 1;
+    const adsScale = (1 + (this.settings.scopedMultiplier - 1) * this.adsActiveFraction) * scopeSensDamp;
     const radPerCount = baseRadPerCount * adsScale;
 
     this.yaw = wrapAngle(this.yaw - dx * radPerCount);
@@ -350,10 +373,21 @@ export class InputManager {
     if (!this.pointerLocked) return;
     e.preventDefault();
     if (Math.abs(e.deltaY) >= 4) {
-      const order: WeaponId[] = ['rifle', 'pistol', 'knife'];
+      // While scoped with AWM, mouse wheel toggles 2.6x <-> 4.4x magnification!
+      if (WEAPONS[this.currentWeapon].hasScopeOverlay && this.adsActiveFraction > 0.5) {
+        this.zoomToggleQueued = true;
+        return;
+      }
+      const order: WeaponId[] = [
+        this.activeLoadout.primary,
+        this.activeLoadout.secondary,
+        'knife',
+        this.activeLoadout.grenade,
+      ];
       const idx = order.indexOf(this.currentWeapon);
+      const safeIdx = idx >= 0 ? idx : 0;
       const step = e.deltaY > 0 ? 1 : -1;
-      const next = order[(idx + step + order.length) % order.length]!;
+      const next = order[(safeIdx + step + order.length) % order.length]!;
       this.pendingSwitch = next;
     }
   };
@@ -367,7 +401,12 @@ export class InputManager {
     } else if (e.button === 2) {
       this.mouseRightDown = true;
       e.preventDefault();
-    } else if (e.button === 1 || e.button === 3 || e.button === 4) {
+    } else if (e.button === 1) {
+      if (WEAPONS[this.currentWeapon].hasScopeOverlay && this.adsActiveFraction > 0.5) {
+        this.zoomToggleQueued = true;
+      }
+      e.preventDefault();
+    } else if (e.button === 3 || e.button === 4) {
       e.preventDefault();
     }
   };
@@ -446,14 +485,20 @@ export class InputManager {
       if (e.code === this.settings.keybinds.melee) {
         this.meleeQueued = true;
       }
+      if (e.code === this.settings.keybinds.grenade) {
+        this.grenadeQueued = true;
+      }
       if (e.code === this.settings.keybinds.slot1) {
-        this.pendingSwitch = 'rifle';
+        this.pendingSwitch = this.activeLoadout.primary;
       }
       if (e.code === this.settings.keybinds.slot2) {
-        this.pendingSwitch = 'pistol';
+        this.pendingSwitch = this.activeLoadout.secondary;
       }
       if (e.code === this.settings.keybinds.slot3) {
         this.pendingSwitch = 'knife';
+      }
+      if (e.code === this.settings.keybinds.slot4) {
+        this.pendingSwitch = this.activeLoadout.grenade;
       }
       if (e.code === this.settings.keybinds.crouch && this.settings.crouchMode === 'toggle') {
         this.crouchToggled = !this.crouchToggled;

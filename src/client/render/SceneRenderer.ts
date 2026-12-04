@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
+  ALL_WEAPON_IDS,
+  ActiveGrenade,
+  ActiveSmokeCloud,
   BeanDummy,
   CameraPose,
   Collider,
@@ -49,6 +52,8 @@ interface RemotePlayerVisual {
   tagCtx: CanvasRenderingContext2D;
   tagTex: THREE.CanvasTexture;
   lastTagKey: string;
+  meleeSwingTimer: number;
+  wasMeleeActive: boolean;
 }
 
 function createSurfaceTexture(surface: SurfaceType): THREE.CanvasTexture {
@@ -443,39 +448,129 @@ function createRemotePlayerVisual(p: InterpolatedRemotePlayer): RemotePlayerVisu
   visor.position.set(0, 1.59, -0.14);
   upperRig.add(visor);
 
-  // Third-person weapon silhouettes (angled with pitch)
+  // Third-person weapon silhouettes (angled with pitch) for all 10 real weapons
   const weaponAnchor = new THREE.Group();
   weaponAnchor.position.set(0.26, 1.24, -0.16);
   const gunMetal = new THREE.MeshStandardMaterial({ color: 0x1e242d, roughness: 0.35, metalness: 0.82 });
-  const gunWood = new THREE.MeshStandardMaterial({ color: 0x6b3e24, roughness: 0.65, metalness: 0.05 });
-  const bladeMetal = new THREE.MeshStandardMaterial({ color: 0xaab7c8, roughness: 0.22, metalness: 0.88 });
+  const gunWood = new THREE.MeshStandardMaterial({ color: 0x7c4a26, roughness: 0.58, metalness: 0.06 });
+  const gunOlive = new THREE.MeshStandardMaterial({ color: 0x4b5842, roughness: 0.65, metalness: 0.1 });
+  const bladeMetal = new THREE.MeshStandardMaterial({ color: 0xbac4d0, roughness: 0.22, metalness: 0.9 });
+  const smokeBand = new THREE.MeshStandardMaterial({ color: 0xd9a82e, roughness: 0.45, metalness: 0.2 });
 
-  const rifleModel = new THREE.Group();
-  const rBody = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.075, 0.68), gunMetal);
-  rBody.position.set(0, 0, -0.22);
-  const rHandguard = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.055, 0.2), gunWood);
-  rHandguard.position.set(0, -0.005, -0.35);
-  const rMag = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.18, 0.06), gunMetal);
-  rMag.position.set(0, -0.11, -0.24);
-  rMag.rotation.x = 0.22;
-  rifleModel.add(rBody, rHandguard, rMag);
+  // 1. AK-47
+  const ak47Model = new THREE.Group();
+  const akBody = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.072, 0.72), gunMetal);
+  akBody.position.set(0, 0, -0.22);
+  const akStock = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.082, 0.2), gunWood);
+  akStock.position.set(0, -0.025, 0.14);
+  const akHandguard = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.056, 0.22), gunWood);
+  akHandguard.position.set(0, -0.004, -0.35);
+  const akMag = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.18, 0.06), gunWood);
+  akMag.position.set(0, -0.11, -0.24);
+  akMag.rotation.x = 0.24;
+  ak47Model.add(akBody, akStock, akHandguard, akMag);
 
-  const pistolModel = new THREE.Group();
+  // 2. AWM Sniper (olive stock + long barrel + scope)
+  const awmModel = new THREE.Group();
+  const awmStock = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.088, 0.56), gunOlive);
+  awmStock.position.set(0, -0.015, -0.06);
+  const awmBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.019, 0.62, 10), gunMetal);
+  awmBarrel.rotation.x = Math.PI / 2;
+  awmBarrel.position.set(0, 0.02, -0.52);
+  const awmScope = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.02, 0.3, 10), gunMetal);
+  awmScope.rotation.x = Math.PI / 2;
+  awmScope.position.set(0, 0.075, -0.16);
+  awmModel.add(awmStock, awmBarrel, awmScope);
+
+  // 3. Remington 870 Shotgun (walnut stock + long barrel + ribbed pump)
+  const remModel = new THREE.Group();
+  const remStock = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.085, 0.28), gunWood);
+  remStock.position.set(0, -0.03, 0.1);
+  const remRec = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.07, 0.24), gunMetal);
+  remRec.position.set(0, 0.004, -0.12);
+  const remBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.018, 0.58, 10), gunMetal);
+  remBarrel.rotation.x = Math.PI / 2;
+  remBarrel.position.set(0, 0.02, -0.48);
+  const remPump = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.2, 10), gunWood);
+  remPump.rotation.x = Math.PI / 2;
+  remPump.position.set(0, -0.012, -0.4);
+  remModel.add(remStock, remRec, remBarrel, remPump);
+
+  // 4. MP5 SMG (compact receiver + curved SMG mag)
+  const mp5Model = new THREE.Group();
+  const mp5Body = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.075, 0.48), gunMetal);
+  mp5Body.position.set(0, 0.005, -0.18);
+  const mp5Mag = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.165, 0.04), gunMetal);
+  mp5Mag.position.set(0, -0.105, -0.25);
+  mp5Mag.rotation.x = 0.2;
+  mp5Model.add(mp5Body, mp5Mag);
+
+  // 5. Glock 17
+  const glockModel = new THREE.Group();
   const pSlide = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.05, 0.24), gunMetal);
   pSlide.position.set(0, 0.01, -0.12);
   const pGrip = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.11, 0.05), gunMetal);
   pGrip.position.set(0, -0.05, -0.04);
   pGrip.rotation.x = 0.22;
-  pistolModel.add(pSlide, pGrip);
+  glockModel.add(pSlide, pGrip);
 
+  // 6. Desert Eagle (brushed stainless heavy pistol)
+  const deagleModel = new THREE.Group();
+  const dBarrel = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.058, 0.31), bladeMetal);
+  dBarrel.position.set(0, 0.014, -0.15);
+  const dGrip = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.12, 0.058), gunMetal);
+  dGrip.position.set(0, -0.055, -0.04);
+  dGrip.rotation.x = 0.22;
+  deagleModel.add(dBarrel, dGrip);
+
+  // 7. Combat Knife
   const knifeModel = new THREE.Group();
-  const kBlade = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.04, 0.28), bladeMetal);
-  kBlade.position.set(0, 0, -0.16);
-  const kHandle = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.036, 0.12), gunMetal);
-  kHandle.position.set(0, 0, 0.02);
-  knifeModel.add(kBlade, kHandle);
+  const kBladeShape = new THREE.Shape();
+  kBladeShape.moveTo(0, -0.02);
+  kBladeShape.lineTo(0.22, -0.018);
+  kBladeShape.lineTo(0.32, 0.01);
+  kBladeShape.lineTo(0.24, 0.026);
+  kBladeShape.lineTo(0, 0.025);
+  kBladeShape.closePath();
+  const kBladeGeo = new THREE.ExtrudeGeometry(kBladeShape, { depth: 0.01, bevelEnabled: true, bevelThickness: 0.002, bevelSize: 0.002, bevelSegments: 1 });
+  kBladeGeo.translate(0, 0, -0.005);
+  kBladeGeo.rotateY(Math.PI / 2);
+  const kBlade = new THREE.Mesh(kBladeGeo, bladeMetal);
+  const kGuard = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.075, 0.018), gunMetal);
+  kGuard.position.set(0, 0, 0.004);
+  const kHandle = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.038, 0.14), gunMetal);
+  kHandle.position.set(0, 0, 0.08);
+  knifeModel.add(kBlade, kGuard, kHandle);
 
-  weaponAnchor.add(rifleModel, pistolModel, knifeModel);
+  // 8-10. Grenades
+  const fragModel = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 10), gunOlive);
+  fragModel.position.set(0, 0, -0.1);
+  const smokeModel = new THREE.Group();
+  const smCan = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.14, 10), gunOlive);
+  const smBand = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.044, 0.028, 10), smokeBand);
+  smBand.position.y = 0.02;
+  smokeModel.add(smCan, smBand);
+  smokeModel.position.set(0, 0, -0.1);
+  const flashModel = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.14, 10), gunMetal);
+  flashModel.position.set(0, 0, -0.1);
+
+  const weaponModels: Record<WeaponId, THREE.Object3D> = {
+    ak47: ak47Model,
+    awm: awmModel,
+    remington870: remModel,
+    mp5: mp5Model,
+    glock17: glockModel,
+    deagle: deagleModel,
+    knife: knifeModel,
+    frag: fragModel,
+    smoke: smokeModel,
+    flash: flashModel,
+  };
+
+  for (const id of ALL_WEAPON_IDS) {
+    weaponAnchor.add(weaponModels[id]);
+    weaponModels[id].visible = id === p.weapon;
+  }
   upperRig.add(weaponAnchor);
   group.add(upperRig);
 
@@ -502,7 +597,7 @@ function createRemotePlayerVisual(p: InterpolatedRemotePlayer): RemotePlayerVisu
     bodyMat,
     headMat,
     weaponAnchor,
-    weaponModels: { rifle: rifleModel, pistol: pistolModel, knife: knifeModel },
+    weaponModels,
     baseColor,
     team: p.team,
     tagSprite,
@@ -510,6 +605,8 @@ function createRemotePlayerVisual(p: InterpolatedRemotePlayer): RemotePlayerVisu
     tagCtx,
     tagTex,
     lastTagKey: '',
+    meleeSwingTimer: 0,
+    wasMeleeActive: false,
   };
 }
 
@@ -523,6 +620,8 @@ export class SceneRenderer {
   private readonly worldGroup = new THREE.Group();
   private readonly dummyVisuals = new Map<number, DummyVisual>();
   private readonly remoteVisuals = new Map<number, RemotePlayerVisual>();
+  private readonly grenadeVisuals = new Map<number, THREE.Group>();
+  private readonly smokeVisuals = new Map<number, THREE.Group>();
   private dummiesVisible = true;
   private horizontalFovDeg = 112;
   private speedFovBonusDeg = 0;
@@ -858,11 +957,25 @@ export class SceneRenderer {
       vis.bodyMesh.position.y = 0.72 * crouchScale;
       vis.upperRig.position.set(p.lean * 0.28, -p.crouch * 0.44, 0);
       vis.upperRig.rotation.z = -p.lean * 0.16;
-      vis.weaponAnchor.rotation.x = p.pitch;
+      // Third-person melee swing arc when remote player slashes/stabs
+      if (p.meleeActive && !vis.wasMeleeActive) {
+        vis.meleeSwingTimer = 0.38;
+      }
+      vis.wasMeleeActive = p.meleeActive;
+      if (vis.meleeSwingTimer > 0) {
+        vis.meleeSwingTimer = Math.max(0, vis.meleeSwingTimer - 0.016);
+        const sProg = 1 - vis.meleeSwingTimer / 0.38;
+        const arc = Math.sin(sProg * Math.PI);
+        vis.weaponAnchor.position.set(0.26 - arc * 0.24, 1.24 + arc * 0.06, -0.16 - arc * 0.28);
+        vis.weaponAnchor.rotation.set(p.pitch - arc * 0.45, arc * 1.35, arc * 0.85);
+      } else {
+        vis.weaponAnchor.position.set(0.26, 1.24, -0.16);
+        vis.weaponAnchor.rotation.set(p.pitch, 0, 0);
+      }
 
-      vis.weaponModels.rifle.visible = p.weapon === 'rifle';
-      vis.weaponModels.pistol.visible = p.weapon === 'pistol';
-      vis.weaponModels.knife.visible = p.weapon === 'knife';
+      for (const id of ALL_WEAPON_IDS) {
+        vis.weaponModels[id].visible = p.weapon === id;
+      }
 
       if (p.hitFlashSec > 0) {
         const f = Math.min(1, p.hitFlashSec / 0.14);
@@ -926,6 +1039,116 @@ export class SceneRenderer {
         vis.bodyMat.dispose();
         vis.headMat.dispose();
         this.remoteVisuals.delete(id);
+      }
+    }
+  }
+
+  syncProjectiles(
+    grenades: readonly ActiveGrenade[],
+    smokeClouds: readonly ActiveSmokeCloud[],
+  ): void {
+    const activeGrenadeIds = new Set<number>();
+    for (const g of grenades) {
+      activeGrenadeIds.add(g.id);
+      let mesh = this.grenadeVisuals.get(g.id);
+      if (!mesh) {
+        mesh = new THREE.Group();
+        const bodyMat = new THREE.MeshStandardMaterial({
+          color: g.kind === 'frag' ? 0x4b5842 : g.kind === 'smoke' ? 0x55644a : 0x1e242d,
+          roughness: 0.48,
+          metalness: 0.35,
+        });
+        const body =
+          g.kind === 'frag'
+            ? new THREE.Mesh(new THREE.SphereGeometry(0.068, 12, 10), bodyMat)
+            : new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 0.16, 12), bodyMat);
+        mesh.add(body);
+        if (g.kind === 'smoke') {
+          const band = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.05, 0.05, 0.032, 12),
+            new THREE.MeshBasicMaterial({ color: 0xeab308 }),
+          );
+          band.position.y = 0.025;
+          mesh.add(band);
+        }
+        const glow = new THREE.Mesh(
+          new THREE.SphereGeometry(0.03, 6, 6),
+          new THREE.MeshBasicMaterial({
+            color: g.kind === 'frag' ? 0xff5a5f : g.kind === 'flash' ? 0xf8fafc : 0x5ef2c2,
+          }),
+        );
+        glow.position.y = 0.075;
+        mesh.add(glow);
+        this.grenadeVisuals.set(g.id, mesh);
+        this.scene.add(mesh);
+      }
+      mesh.position.set(g.x, g.y, g.z);
+      if (!g.settled) {
+        mesh.rotation.x += 0.24;
+        mesh.rotation.z += 0.16;
+      }
+    }
+    for (const [id, mesh] of this.grenadeVisuals) {
+      if (!activeGrenadeIds.has(id)) {
+        this.scene.remove(mesh);
+        this.grenadeVisuals.delete(id);
+      }
+    }
+
+    // Volumetric-style expanding dense smoke screen clusters
+    const activeSmokeIds = new Set<number>();
+    for (const sc of smokeClouds) {
+      activeSmokeIds.add(sc.id);
+      let group = this.smokeVisuals.get(sc.id);
+      if (!group) {
+        group = new THREE.Group();
+        const puffGeo = new THREE.IcosahedronGeometry(1, 2);
+        const offsets: Array<[number, number, number, number]> = [
+          [0, 1.35, 0, 2.35],
+          [1.65, 1.15, 0.9, 1.95],
+          [-1.65, 1.15, 0.95, 1.9],
+          [0.95, 1.25, -1.6, 2.0],
+          [-1.2, 1.2, -1.45, 1.85],
+          [0, 2.65, 0.2, 1.85],
+          [1.2, 2.35, -0.7, 1.65],
+          [-1.15, 2.3, 0.8, 1.6],
+        ];
+        for (let i = 0; i < offsets.length; i++) {
+          const [ox, oy, oz, r] = offsets[i]!;
+          const shade = i % 2 === 0 ? 0xd2d8e0 : 0xbec6d1;
+          const mat = new THREE.MeshStandardMaterial({
+            color: shade,
+            roughness: 0.96,
+            metalness: 0.0,
+            transparent: true,
+            opacity: 0.92,
+            depthWrite: true,
+          });
+          const puff = new THREE.Mesh(puffGeo, mat);
+          puff.position.set(ox, oy, oz);
+          puff.scale.setScalar(r);
+          group.add(puff);
+        }
+        group.position.set(sc.x, sc.y, sc.z);
+        this.smokeVisuals.set(sc.id, group);
+        this.scene.add(group);
+      }
+      const age = sc.maxDurationSec - sc.remainingSec;
+      const grow = Math.min(1, age / 0.85);
+      const fade = sc.remainingSec < 2.0 ? Math.max(0, sc.remainingSec / 2.0) : 1;
+      const scale = (0.35 + 0.65 * grow) * (0.75 + 0.25 * fade);
+      group.scale.setScalar(scale);
+      group.rotation.y = age * 0.06;
+      for (const child of group.children) {
+        if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshStandardMaterial) {
+          child.material.opacity = 0.93 * fade;
+        }
+      }
+    }
+    for (const [id, group] of this.smokeVisuals) {
+      if (!activeSmokeIds.has(id)) {
+        this.scene.remove(group);
+        this.smokeVisuals.delete(id);
       }
     }
   }

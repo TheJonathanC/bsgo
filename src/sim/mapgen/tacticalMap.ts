@@ -362,7 +362,7 @@ export function createTacticalMapDummies(): BeanDummy[] {
     make(107, 'B RUINS', 44.5, 0, 0.5, 0xe05252),
     make(108, 'B HEAVEN', 55.6, 3.6, -11.5, 0x3b82f6),
     make(109, 'B PERCH', 36.2, 1.8, -10.8, 0xe05252),
-    // Close melee dummy right outside Red Spawn courtyard so you can bonk/knife immediately!
-    make(110, 'BONK DUMMY', -4.2, 0, 34.0, 0x10b981),
+    // Close melee dummy right outside Red Spawn courtyard so you can test knife slashes/backstabs immediately!
+    make(110, 'MELEE DUMMY', -4.2, 0, 34.0, 0x10b981),
   ];
 }

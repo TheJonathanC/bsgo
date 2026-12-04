@@ -1,6 +1,6 @@
 import { raycastWorld } from './collision';
 import { TICK_DT } from './input';
-import { clamp, dot3 } from './math';
+import { clamp, degToRad, dot3 } from './math';
 import { SurfaceType, World } from './world';
 import { MeleeEvent, WeaponId, WEAPONS, computeDamageForDistance } from './weapons';
 
@@ -45,6 +45,7 @@ export interface HitscanResult {
   hitZone: HitZone | null;
   damage: number;
   killed: boolean;
+  backstab?: boolean;
 }
 
 /**
@@ -346,9 +347,64 @@ export function resolveHitscanShot(
 }
 
 /**
- * Resolves a close-quarters melee attack (gun bonk, knife slash, or knife stab).
- * Casts a center ray plus 4 tight cone-offset rays so melee hits feel crisp and fair
- * while still respecting solid wall occlusion.
+ * Checks whether an enemy is in front of the attacker within melee lunge range and clear LOS.
+ * Returns a unit horizontal lunge direction and distance if a valid target is found.
+ */
+export function findMeleeLungeTarget(
+  ox: number,
+  oy: number,
+  oz: number,
+  dirX: number,
+  dirY: number,
+  dirZ: number,
+  maxRangeM: number,
+  world: World,
+  targets: readonly BeanDummy[],
+): { dirX: number; dirZ: number; distance: number } | null {
+  const horizAimLen = Math.hypot(dirX, dirZ);
+  if (horizAimLen < 1e-4) return null;
+  const aimHx = dirX / horizAimLen;
+  const aimHz = dirZ / horizAimLen;
+  const minCosCone = Math.cos(degToRad(24));
+
+  let bestDist = maxRangeM;
+  let bestDx = 0;
+  let bestDz = 0;
+  let found = false;
+
+  for (let i = 0; i < targets.length; i++) {
+    const t = targets[i]!;
+    if (!t.alive) continue;
+    const toX = t.x - ox;
+    const toY = t.y + 1.15 - oy;
+    const toZ = t.z - oz;
+    const horizDist = Math.hypot(toX, toZ);
+    if (horizDist < 0.95 || horizDist > bestDist) continue;
+    if (Math.abs(toY) > 1.6) continue;
+
+    const hx = toX / horizDist;
+    const hz = toZ / horizDist;
+    if (hx * aimHx + hz * aimHz < minCosCone) continue;
+
+    const fullDist = Math.hypot(toX, toY, toZ);
+    const rayWall = raycastWorld(ox, oy, oz, toX / fullDist, toY / fullDist, toZ / fullDist, fullDist, world);
+    if (rayWall.hit && rayWall.distance < fullDist - 0.35) continue;
+
+    bestDist = horizDist;
+    bestDx = hx;
+    bestDz = hz;
+    found = true;
+  }
+
+  // Only lunge when roughly looking forward (not straight up/down)
+  if (!found || Math.abs(dirY) > 0.78) return null;
+  return { dirX: bestDx, dirZ: bestDz, distance: bestDist };
+}
+
+/**
+ * Resolves a close-quarters melee attack (quick knife slash, slash combo, or charged heavy stab).
+ * Uses a wide swept horizontal cleave arc with per-ray wall occlusion, flat zone-independent damage,
+ * and rear-cone backstab detection for heavy stabs.
  */
 export function resolveMeleeAttack(
   ox: number,
@@ -361,7 +417,7 @@ export function resolveMeleeAttack(
   world: World,
   dummies: BeanDummy[],
 ): HitscanResult {
-  // Build orthonormal tangent basis around aim direction for tiny cone spread
+  // Build orthonormal tangent basis around aim direction for swept cleave fan
   const upRefX = Math.abs(dirY) > 0.9 ? 1 : 0;
   const upRefY = Math.abs(dirY) > 0.9 ? 0 : 1;
   const upRefZ = 0;
@@ -378,15 +434,11 @@ export function resolveMeleeAttack(
   const uy = rz * dirX - rx * dirZ;
   const uz = rx * dirY - ry * dirX;
 
-  const offsets: Array<[number, number]> = [
-    [0, 0],
-    [0.11, 0],
-    [-0.11, 0],
-    [0, 0.09],
-    [0, -0.09],
-  ];
+  const arcRad = degToRad(melee.arcHalfDeg);
+  // Sample center first, then alternating sweep angles outward across the cleave arc
+  const horizFracs = [0, 0.25, -0.25, 0.5, -0.5, 0.75, -0.75, 1.0, -1.0];
+  const vertOffsets = [0, 0.11, -0.11];
 
-  // Check world hit strictly along center ray
   const centerWorld = raycastWorld(ox, oy, oz, dirX, dirY, dirZ, melee.reachM, world);
 
   let hitDummy: BeanDummy | null = null;
@@ -399,48 +451,70 @@ export function resolveMeleeAttack(
   let hitNy = -dirY;
   let hitNz = -dirZ;
 
-  for (let o = 0; o < offsets.length; o++) {
-    const [sr, su] = offsets[o]!;
-    let dx = dirX + rx * sr + ux * su;
-    let dy = dirY + ry * sr + uy * su;
-    let dz = dirZ + rz * sr + uz * su;
-    const inv = 1 / (Math.sqrt(dx * dx + dy * dy + dz * dz) || 1);
-    dx *= inv;
-    dy *= inv;
-    dz *= inv;
+  for (let hi = 0; hi < horizFracs.length; hi++) {
+    const yawOff = horizFracs[hi]! * arcRad;
+    const cosA = Math.cos(yawOff);
+    const sinA = Math.sin(yawOff);
+    const baseDx = dirX * cosA + rx * sinA;
+    const baseDy = dirY * cosA + ry * sinA;
+    const baseDz = dirZ * cosA + rz * sinA;
 
-    const rayWall = raycastWorld(ox, oy, oz, dx, dy, dz, bestDist, world);
-    const maxT = rayWall.hit ? rayWall.distance : bestDist;
+    for (let vi = 0; vi < vertOffsets.length; vi++) {
+      const su = vertOffsets[vi]!;
+      // Skip extreme corners of the arc to keep the sweep natural & blade-shaped
+      if (Math.abs(horizFracs[hi]!) > 0.85 && su !== 0) continue;
 
-    for (let i = 0; i < dummies.length; i++) {
-      const d = dummies[i]!;
-      const res = raycastBeanHitboxes(ox, oy, oz, dx, dy, dz, d, maxT);
-      if (res && res.t < bestDist) {
-        bestDist = res.t;
-        hitDummy = d;
-        hitZone = res.zone;
-        hitX = ox + dx * res.t;
-        hitY = oy + dy * res.t;
-        hitZ = oz + dz * res.t;
-        hitNx = res.nx;
-        hitNy = res.ny;
-        hitNz = res.nz;
+      let dx = baseDx + ux * su;
+      let dy = baseDy + uy * su;
+      let dz = baseDz + uz * su;
+      const inv = 1 / (Math.sqrt(dx * dx + dy * dy + dz * dz) || 1);
+      dx *= inv;
+      dy *= inv;
+      dz *= inv;
+
+      const rayWall = raycastWorld(ox, oy, oz, dx, dy, dz, bestDist, world);
+      const maxT = rayWall.hit ? rayWall.distance : bestDist;
+
+      for (let i = 0; i < dummies.length; i++) {
+        const d = dummies[i]!;
+        const res = raycastBeanHitboxes(ox, oy, oz, dx, dy, dz, d, maxT);
+        if (res && res.t < bestDist) {
+          bestDist = res.t;
+          hitDummy = d;
+          hitZone = res.zone;
+          hitX = ox + dx * res.t;
+          hitY = oy + dy * res.t;
+          hitZ = oz + dz * res.t;
+          hitNx = res.nx;
+          hitNy = res.ny;
+          hitNz = res.nz;
+        }
       }
     }
-    // Prefer center ray hit immediately if it connected
-    if (o === 0 && hitDummy) break;
+
+    // Prefer clean center hit immediately if connected
+    if (hi === 0 && hitDummy) break;
   }
 
   if (hitDummy && hitZone) {
-    const damage =
-      hitZone === 'head'
-        ? melee.damageHead
-        : hitZone === 'body'
-          ? melee.damageBody
-          : melee.damageLegs;
+    // Check rear-cone backstab on stab attacks (both aim direction and victim facing point same way)
+    let backstab = false;
+    if (melee.backstabDamage > melee.damage) {
+      const aimHLen = Math.hypot(dirX, dirZ) || 1;
+      const aimHx = dirX / aimHLen;
+      const aimHz = dirZ / aimHLen;
+      const victimFwdX = -Math.sin(hitDummy.yaw);
+      const victimFwdZ = -Math.cos(hitDummy.yaw);
+      if (aimHx * victimFwdX + aimHz * victimFwdZ > 0.35) {
+        backstab = true;
+      }
+    }
+
+    // Flat damage regardless of hit zone (backstab overrides to instant-kill damage)
+    const damage = backstab ? melee.backstabDamage : melee.damage;
     hitDummy.hp = Math.max(0, hitDummy.hp - damage);
-    hitDummy.hitFlashSec = 0.18;
-    hitDummy.flinchAngle = melee.kind === 'bonk' ? 0.45 : 0.32;
+    hitDummy.hitFlashSec = backstab ? 0.28 : 0.2;
+    hitDummy.flinchAngle = backstab ? 0.65 : melee.kind === 'stab' ? 0.48 : 0.34;
 
     let killed = false;
     if (hitDummy.hp <= 0) {
@@ -464,6 +538,7 @@ export function resolveMeleeAttack(
       hitZone,
       damage,
       killed,
+      backstab,
     };
   }
 
@@ -483,6 +558,7 @@ export function resolveMeleeAttack(
       hitZone: null,
       damage: 0,
       killed: false,
+      backstab: false,
     };
   }
 
@@ -501,6 +577,7 @@ export function resolveMeleeAttack(
     hitZone: null,
     damage: 0,
     killed: false,
+    backstab: false,
   };
 }
 

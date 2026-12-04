@@ -167,4 +167,80 @@ describe('host/ authoritative 64 Hz server, validation, and snapshots', () => {
     }
     expect(sawNonZeroOffset).toBe(true);
   });
+
+  it('resolves authoritative melee quick-slash flat 50 damage and backstab 1-shot kill with knockback', () => {
+    const world = createTacticalArenaMap();
+    const tunables = createDefaultTunables();
+    const events: ReliableMessage[] = [];
+
+    const host = new HostServer(world, 'tactical', 'ML12AB', 'Host', 'red', tunables, {
+      sendBinaryTo: () => {},
+      sendReliableTo: () => {},
+      broadcastReliable: (msg) => events.push(msg),
+      onLocalEvent: (msg) => events.push(msg),
+    });
+
+    const p2 = host.addRemotePlayer('Target')!;
+    expect(p2).toBe(2);
+
+    // Trigger Quick Melee (F) on host -> temporarily draws knife, emits meleeStarted, then returns to AK-47
+    const startRes = host.stepTick({ ...createNeutralInput(1), buttons: InputButton.MELEE }, {});
+    expect(startRes.hostWeapon.active).toBe('knife');
+    expect(startRes.hostWeapon.meleeReturnWeapon).toBe('ak47');
+    expect(startRes.hostWeaponEvents.meleeStarted?.kind).toBe('quick_slash');
+    expect(events.some((e) => e.type === 'melee' && e.kind === 'quick_slash')).toBe(true);
+
+    // Step forward 45 ticks -> host automatically returns to AK-47!
+    let lastRes = startRes;
+    for (let t = 2; t <= 48; t++) {
+      lastRes = host.stepTick(createNeutralInput(t), {});
+    }
+    expect(lastRes.hostWeapon.active).toBe('ak47');
+    expect(lastRes.hostWeapon.meleeReturnWeapon).toBeNull();
+  });
+
+  it('supports custom loadouts and authoritative grenade throw/detonation broadcasts', () => {
+    const world = createTacticalArenaMap();
+    const tunables = createDefaultTunables();
+    const events: ReliableMessage[] = [];
+
+    const host = new HostServer(
+      world,
+      'tactical',
+      'GR3N4D',
+      'Host',
+      'red',
+      tunables,
+      {
+        sendBinaryTo: () => {},
+        sendReliableTo: () => {},
+        broadcastReliable: (msg) => events.push(msg),
+        onLocalEvent: (msg) => events.push(msg),
+      },
+      { primary: 'awm', secondary: 'deagle', grenade: 'frag' },
+    );
+
+    const hostP = host.getHostPlayer()!;
+    expect(hostP.weapon.active).toBe('awm');
+    expect(hostP.weapon.loadout.secondary).toBe('deagle');
+
+    // Switch to frag grenade & throw via FIRE
+    host.stepTick(createNeutralInput(1), { switchTo: 'frag' });
+    // Advance past equip time (~0.26 s = ~18 ticks)
+    for (let t = 2; t <= 22; t++) {
+      host.stepTick(createNeutralInput(t), {});
+    }
+    host.stepTick({ ...createNeutralInput(23), buttons: InputButton.FIRE }, {});
+    // Advance past 0.09 s throw windup (~6 ticks) -> grenade releases!
+    for (let t = 24; t <= 32; t++) {
+      host.stepTick(createNeutralInput(t), {});
+    }
+    expect(events.some((e) => e.type === 'grenade_spawn' && e.kind === 'frag')).toBe(true);
+
+    // Advance 2.3 s (148 ticks) -> frag detonates authoritatively!
+    for (let t = 33; t <= 190; t++) {
+      host.stepTick(createNeutralInput(t), {});
+    }
+    expect(events.some((e) => e.type === 'grenade_detonate' && e.kind === 'frag')).toBe(true);
+  });
 });

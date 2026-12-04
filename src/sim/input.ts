@@ -13,6 +13,8 @@ export const InputButton = {
   ADS: 1 << 6,
   RELOAD: 1 << 7,
   MELEE: 1 << 8,
+  GRENADE: 1 << 9,
+  ZOOM_TOGGLE: 1 << 10,
 } as const;
 
 export type AxisInput = -1 | 0 | 1;

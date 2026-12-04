@@ -870,3 +870,51 @@ export function stepPlayer(
     footstepThisTick,
   };
 }
+
+/**
+ * Applies a deterministic short forward melee lunge impulse along horizontal (dirX, dirZ).
+ * Bounded so players get a snappy close-range gap-closer without launching across geometry.
+ */
+export function applyMeleeLunge(
+  state: PlayerState,
+  dirX: number,
+  dirZ: number,
+  lungeSpeed: number,
+): PlayerState {
+  const len = Math.hypot(dirX, dirZ);
+  if (len < 1e-5 || lungeSpeed <= 0) return state;
+  const nx = dirX / len;
+  const nz = dirZ / len;
+  const curProj = state.vx * nx + state.vz * nz;
+  const targetSpeed = Math.min(10.8, Math.max(curProj, lungeSpeed));
+  const add = Math.max(0, targetSpeed - curProj);
+  return {
+    ...state,
+    vx: state.vx + nx * add,
+    vz: state.vz + nz * add,
+  };
+}
+
+/**
+ * Applies deterministic melee hit knockback + subtle vertical pop to a struck player.
+ */
+export function applyMeleeKnockback(
+  state: PlayerState,
+  dirX: number,
+  dirZ: number,
+  speed: number,
+  liftVy = 1.8,
+): PlayerState {
+  const len = Math.hypot(dirX, dirZ);
+  if (len < 1e-5 || speed <= 0) return state;
+  const nx = dirX / len;
+  const nz = dirZ / len;
+  return {
+    ...state,
+    vx: state.vx * 0.35 + nx * speed,
+    vy: state.grounded ? Math.max(state.vy, liftVy) : Math.max(state.vy, liftVy * 0.5),
+    vz: state.vz * 0.35 + nz * speed,
+    grounded: false,
+  };
+}
+

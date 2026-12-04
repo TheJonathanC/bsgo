@@ -1,10 +1,21 @@
 import {
+  ActiveGrenade,
+  ActiveSmokeCloud,
   BeanDummy,
+  DEFAULT_LOADOUT,
+  GrenadeThrowEvent,
   HitZone,
+  MeleeEvent,
+  MeleeKind,
+  MeleeStartEvent,
   MovementTunables,
   PlayerInput,
+  PlayerLoadout,
   PlayerState,
+  SMOKE_DURATION_SEC,
+  SMOKE_RADIUS,
   SeededRng,
+  ShotEvent,
   SpawnPoint,
   TICK_DT,
   TICK_RATE,
@@ -14,21 +25,31 @@ import {
   WeaponState,
   WeaponStepEvents,
   World,
+  applyLoadoutToWeaponState,
+  applyMeleeKnockback,
+  applyMeleeLunge,
   clamp,
+  computeFlashBlindSec,
+  computeFragSplashDamage,
   createInitialPlayerState,
   createInitialWeaponState,
   createNeutralInput,
+  createThrownGrenade,
   dequantizePitch,
   dequantizeYaw,
+  findMeleeLungeTarget,
   getCameraPose,
   getWeaponMoveSpeedScale,
+  markMeleeHitResolved,
   quantizePitch,
   quantizeYaw,
   raycastWorld,
   refillReserveAmmo,
   resolveHitscanShot,
   resolveMeleeAttack,
+  stepGrenades,
   stepPlayer,
+  stepSmokeClouds,
   stepWeapon,
 } from '../sim';
 import {
@@ -48,6 +69,7 @@ import {
   RosterEntry,
   TeamId,
   codeToWeaponId,
+  weaponIdToCode,
 } from '../net/protocol';
 
 const MAX_PLAYERS = 10;
@@ -71,6 +93,7 @@ interface HostPlayer {
   name: string;
   team: TeamId;
   isHost: boolean;
+  loadout: PlayerLoadout;
   state: PlayerState;
   weapon: WeaponState;
   hp: number;
@@ -107,7 +130,10 @@ export class HostServer {
 
   private readonly players = new Map<number, HostPlayer>();
   private readonly history = new Map<number, Map<number, HistoricalPose>>();
+  private readonly grenades: ActiveGrenade[] = [];
+  private readonly smokeClouds: ActiveSmokeCloud[] = [];
   private nextPlayerId = 2; // 1 is always the host
+  private nextGrenadeId = 1;
   private serverTick = 0;
 
   constructor(
@@ -118,6 +144,7 @@ export class HostServer {
     hostTeam: TeamId,
     tunables: MovementTunables,
     hooks: HostTransportHooks,
+    hostLoadout: PlayerLoadout = DEFAULT_LOADOUT,
   ) {
     this.world = world;
     this.mapId = mapId;
@@ -125,7 +152,7 @@ export class HostServer {
     this.tunables = tunables;
     this.hooks = hooks;
 
-    this.spawnPlayerRecord(1, hostName, hostTeam, true);
+    this.spawnPlayerRecord(1, hostName, hostTeam, true, hostLoadout);
   }
 
   getServerTick(): number {
@@ -158,10 +185,20 @@ export class HostServer {
     return this.players.size;
   }
 
+  setPlayerLoadout(playerId: number, loadout: PlayerLoadout): void {
+    const p = this.players.get(playerId);
+    if (!p) return;
+    p.loadout = { ...loadout };
+    p.weapon = applyLoadoutToWeaponState(p.weapon, loadout);
+    p.lastWeaponSlot = weaponIdToCode(p.weapon.active);
+  }
+
   setWorld(world: World, mapId: NetMapId): void {
     this.world = world;
     this.mapId = mapId;
     this.history.clear();
+    this.grenades.length = 0;
+    this.smokeClouds.length = 0;
     for (const p of this.players.values()) {
       this.respawnPlayer(p);
     }
@@ -262,9 +299,14 @@ export class HostServer {
     if (!p) return;
     if (msg.type === 'hello') {
       p.name = this.dedupeName(msg.name, playerId);
+      if (msg.loadout) {
+        this.setPlayerLoadout(playerId, msg.loadout);
+      }
       this.broadcastRoster();
     } else if (msg.type === 'swap_team') {
       this.swapPlayerTeam(playerId);
+    } else if (msg.type === 'set_loadout') {
+      this.setPlayerLoadout(playerId, msg.loadout);
     }
   }
 
@@ -284,7 +326,10 @@ export class HostServer {
 
     let hostWeaponEvents: WeaponStepEvents = {
       shot: null,
+      meleeStarted: null,
       melee: null,
+      meleeChargeReady: false,
+      grenadeThrown: null,
       reloadStarted: false,
       reloadEmpty: false,
       reloadFinished: false,
@@ -366,7 +411,7 @@ export class HostServer {
         // Auto-refill reserve ammo on reload finish / idle so skirmishes stay fast
         const spec = WEAPONS[p.weapon.active];
         const slot = p.weapon.slots[p.weapon.active];
-        if (!spec.isMeleeOnly && slot.reserveAmmo < spec.magSize && p.weapon.reloadTimerSec <= 0) {
+        if (!spec.isMeleeOnly && !spec.isGrenade && slot.reserveAmmo < spec.magSize && p.weapon.reloadTimerSec <= 0) {
           refillReserveAmmo(p.weapon);
         }
 
@@ -374,10 +419,29 @@ export class HostServer {
           this.resolveAuthoritativeShot(p, tickInput, wRes.events.shot, interpTick);
         }
 
+        if (wRes.events.meleeStarted) {
+          this.handleAuthoritativeMeleeStart(p, tickInput, wRes.events.meleeStarted, interpTick);
+        }
+
         if (wRes.events.melee) {
           this.resolveAuthoritativeMelee(p, tickInput, wRes.events.melee, interpTick);
         }
+
+        if (wRes.events.grenadeThrown) {
+          this.handleAuthoritativeGrenadeThrow(p, tickInput, wRes.events.grenadeThrown);
+        }
       }
+    }
+
+    // Step authoritative thrown grenades & smoke clouds
+    if (this.grenades.length > 0) {
+      const gRes = stepGrenades(this.grenades, this.world, TICK_DT);
+      for (const det of gRes.detonations) {
+        this.resolveAuthoritativeGrenadeDetonation(det);
+      }
+    }
+    if (this.smokeClouds.length > 0) {
+      stepSmokeClouds(this.smokeClouds, TICK_DT);
     }
 
     // Prevent living players from ever overlapping / entangling on the same coordinates
@@ -403,27 +467,163 @@ export class HostServer {
       hostWeapon: hostP.weapon,
       hostWeaponEvents,
       hostShotFired: hostWeaponEvents.shot !== null,
-      hostMeleeFired: hostWeaponEvents.melee !== null,
+      hostMeleeFired: hostWeaponEvents.meleeStarted !== null || hostWeaponEvents.melee !== null,
       snapshots,
     };
+  }
+
+  private handleAuthoritativeGrenadeThrow(
+    thrower: HostPlayer,
+    input: PlayerInput,
+    thrown: GrenadeThrowEvent,
+  ): void {
+    const baseYaw = dequantizeYaw(input.yawQ);
+    const basePitch = dequantizePitch(input.pitchQ);
+    const eye = getCameraPose(thrower.state, this.tunables, baseYaw, basePitch);
+    const cosP = Math.cos(basePitch);
+    const dirX = -Math.sin(baseYaw) * cosP;
+    const dirY = Math.sin(basePitch);
+    const dirZ = -Math.cos(baseYaw) * cosP;
+
+    const g = createThrownGrenade(
+      this.nextGrenadeId++,
+      thrown.kind,
+      thrower.id,
+      thrower.team,
+      eye.x,
+      eye.y,
+      eye.z,
+      dirX,
+      dirY,
+      dirZ,
+      thrower.state.vx,
+      thrower.state.vz,
+      thrown.underhand,
+    );
+    this.grenades.push(g);
+
+    this.emitReliableToAll({
+      type: 'grenade_spawn',
+      id: g.id,
+      ownerId: g.ownerId,
+      ownerTeam: g.ownerTeam,
+      kind: g.kind,
+      x: g.x,
+      y: g.y,
+      z: g.z,
+      vx: g.vx,
+      vy: g.vy,
+      vz: g.vz,
+      fuseSec: g.fuseSec,
+    });
+  }
+
+  private resolveAuthoritativeGrenadeDetonation(det: {
+    id: number;
+    kind: 'frag' | 'smoke' | 'flash';
+    ownerId: number;
+    ownerTeam: TeamId;
+    x: number;
+    y: number;
+    z: number;
+  }): void {
+    this.emitReliableToAll({
+      type: 'grenade_detonate',
+      id: det.id,
+      kind: det.kind,
+      x: det.x,
+      y: det.y,
+      z: det.z,
+    });
+
+    if (det.kind === 'smoke') {
+      this.smokeClouds.push({
+        id: det.id,
+        x: det.x,
+        y: det.y,
+        z: det.z,
+        radius: SMOKE_RADIUS,
+        remainingSec: SMOKE_DURATION_SEC,
+        maxDurationSec: SMOKE_DURATION_SEC,
+      });
+      return;
+    }
+
+    const owner = this.players.get(det.ownerId);
+
+    if (det.kind === 'frag' && owner) {
+      for (const victim of this.players.values()) {
+        if (!victim.alive) continue;
+        // Self-damage allowed, friendly fire off
+        if (victim.id !== owner.id && victim.team === owner.team) continue;
+        const dmg = computeFragSplashDamage(
+          det.x,
+          det.y,
+          det.z,
+          victim.state.x,
+          victim.state.y,
+          victim.state.z,
+          this.world,
+        );
+        if (dmg > 0) {
+          const kbDx = victim.state.x - det.x;
+          const kbDz = victim.state.z - det.z;
+          victim.state = applyMeleeKnockback(victim.state, kbDx, kbDz, Math.min(8.5, 3.0 + dmg * 0.05), 2.8);
+          this.applyAuthoritativeDamage(
+            owner,
+            victim.id,
+            'body',
+            dmg,
+            victim.state.x,
+            victim.state.y + 1.0,
+            victim.state.z,
+            'frag',
+          );
+        }
+      }
+      return;
+    }
+
+    if (det.kind === 'flash') {
+      for (const p of this.players.values()) {
+        if (!p.alive) continue;
+        const eye = getCameraPose(p.state, this.tunables, p.state.yaw, p.state.pitch);
+        const cosP = Math.cos(p.state.pitch);
+        const lookX = -Math.sin(p.state.yaw) * cosP;
+        const lookY = Math.sin(p.state.pitch);
+        const lookZ = -Math.cos(p.state.yaw) * cosP;
+        const blindSec = computeFlashBlindSec(
+          det.x,
+          det.y,
+          det.z,
+          eye.x,
+          eye.y,
+          eye.z,
+          lookX,
+          lookY,
+          lookZ,
+          this.world,
+        );
+        if (blindSec > 0.15) {
+          this.emitReliableToAll({
+            type: 'flash_blind',
+            victimId: p.id,
+            durationSec: blindSec,
+          });
+        }
+      }
+    }
   }
 
   private resolveAuthoritativeShot(
     shooter: HostPlayer,
     input: PlayerInput,
-    shot: { weaponId: WeaponId; rayPitchOffsetRad: number; rayYawOffsetRad: number; isTracer: boolean },
+    shot: ShotEvent,
     interpTick: number,
   ): void {
     const baseYaw = dequantizeYaw(input.yawQ);
     const basePitch = dequantizePitch(input.pitchQ);
-    const shotYaw = baseYaw + shot.rayYawOffsetRad;
-    const shotPitch = basePitch + shot.rayPitchOffsetRad;
-
     const eye = getCameraPose(shooter.state, this.tunables, baseYaw, basePitch);
-    const cosP = Math.cos(shotPitch);
-    const dirX = -Math.sin(shotYaw) * cosP;
-    const dirY = Math.sin(shotPitch);
-    const dirZ = -Math.cos(shotYaw) * cosP;
 
     // Rewind enemy hitboxes up to 200 ms for lag compensation
     const targetTick = shooter.isHost
@@ -431,61 +631,145 @@ export class HostServer {
       : clamp(interpTick, Math.max(1, this.serverTick - MAX_LAG_COMP_TICKS), this.serverTick);
     const enemyProxies = this.buildRewoundEnemyProxies(shooter, targetTick);
 
-    const res = resolveHitscanShot(
+    // Aggregate hits per victim across multi-pellet blasts (e.g. Remington 870)
+    const pelletHits = new Map<
+      number,
+      { damage: number; bestZone: HitZone; hx: number; hy: number; hz: number }
+    >();
+
+    const pellets = shot.pellets.length > 0
+      ? shot.pellets
+      : [{ rayPitchOffsetRad: shot.rayPitchOffsetRad, rayYawOffsetRad: shot.rayYawOffsetRad }];
+
+    for (let i = 0; i < pellets.length; i++) {
+      const pOff = pellets[i]!;
+      const shotYaw = baseYaw + pOff.rayYawOffsetRad;
+      const shotPitch = basePitch + pOff.rayPitchOffsetRad;
+      const cosP = Math.cos(shotPitch);
+      const dirX = -Math.sin(shotYaw) * cosP;
+      const dirY = Math.sin(shotPitch);
+      const dirZ = -Math.cos(shotYaw) * cosP;
+
+      const res = resolveHitscanShot(
+        eye.x,
+        eye.y,
+        eye.z,
+        dirX,
+        dirY,
+        dirZ,
+        shot.weaponId,
+        this.world,
+        enemyProxies,
+      );
+
+      // Broadcast primary shot ray (and up to 4 world pellet impacts for shotgun spread visual fidelity)
+      if (i === 0 || (i < 4 && res.hitKind === 'world')) {
+        this.emitReliableToAll({
+          type: 'shot',
+          shooterId: shooter.id,
+          weapon: shot.weaponId,
+          ox: eye.x,
+          oy: eye.y,
+          oz: eye.z,
+          hx: res.x,
+          hy: res.y,
+          hz: res.z,
+          nx: res.nx,
+          ny: res.ny,
+          nz: res.nz,
+          hitWorld: res.hitKind === 'world',
+          surface: res.surface,
+          isTracer: i === 0 ? shot.isTracer : false,
+        });
+      }
+
+      if (res.hitKind === 'dummy' && res.dummyId !== null && res.hitZone) {
+        const existing = pelletHits.get(res.dummyId);
+        if (existing) {
+          existing.damage += res.damage;
+          if (res.hitZone === 'head') existing.bestZone = 'head';
+          else if (res.hitZone === 'body' && existing.bestZone === 'legs') existing.bestZone = 'body';
+        } else {
+          pelletHits.set(res.dummyId, {
+            damage: res.damage,
+            bestZone: res.hitZone,
+            hx: res.x,
+            hy: res.y,
+            hz: res.z,
+          });
+        }
+      }
+    }
+
+    for (const [victimId, agg] of pelletHits) {
+      this.applyAuthoritativeDamage(
+        shooter,
+        victimId,
+        agg.bestZone,
+        agg.damage,
+        agg.hx,
+        agg.hy,
+        agg.hz,
+        shot.weaponId,
+      );
+    }
+  }
+
+  private handleAuthoritativeMeleeStart(
+    attacker: HostPlayer,
+    input: PlayerInput,
+    started: MeleeStartEvent,
+    interpTick: number,
+  ): void {
+    const baseYaw = dequantizeYaw(input.yawQ);
+    const basePitch = dequantizePitch(input.pitchQ);
+    const eye = getCameraPose(attacker.state, this.tunables, baseYaw, basePitch);
+    const cosP = Math.cos(basePitch);
+    const dirX = -Math.sin(baseYaw) * cosP;
+    const dirY = Math.sin(basePitch);
+    const dirZ = -Math.cos(baseYaw) * cosP;
+
+    const targetTick = attacker.isHost
+      ? this.serverTick
+      : clamp(interpTick, Math.max(1, this.serverTick - MAX_LAG_COMP_TICKS), this.serverTick);
+    const enemyProxies = this.buildRewoundEnemyProxies(attacker, targetTick);
+    const lunge = findMeleeLungeTarget(
       eye.x,
       eye.y,
       eye.z,
       dirX,
       dirY,
       dirZ,
-      shot.weaponId,
+      started.lungeMaxRangeM,
       this.world,
       enemyProxies,
     );
-
-    this.emitReliableToAll({
-      type: 'shot',
-      shooterId: shooter.id,
-      weapon: shot.weaponId,
-      ox: eye.x,
-      oy: eye.y,
-      oz: eye.z,
-      hx: res.x,
-      hy: res.y,
-      hz: res.z,
-      nx: res.nx,
-      ny: res.ny,
-      nz: res.nz,
-      hitWorld: res.hitKind === 'world',
-      surface: res.surface,
-      isTracer: shot.isTracer,
-    });
-
-    if (res.hitKind === 'dummy' && res.dummyId !== null && res.hitZone) {
-      this.applyAuthoritativeDamage(
-        shooter,
-        res.dummyId,
-        res.hitZone,
-        res.damage,
-        res.x,
-        res.y,
-        res.z,
-        shot.weaponId,
-      );
+    if (lunge) {
+      attacker.state = applyMeleeLunge(attacker.state, lunge.dirX, lunge.dirZ, started.lungeSpeed);
     }
+
+    // Broadcast swing start so remote peers hear the blade whoosh immediately
+    this.emitReliableToAll({
+      type: 'melee',
+      attackerId: attacker.id,
+      kind: started.kind,
+      weapon: started.weaponId,
+      chargeFrac: started.chargeFrac,
+      hitWorld: false,
+      hx: eye.x,
+      hy: eye.y,
+      hz: eye.z,
+      nx: 0,
+      ny: 1,
+      nz: 0,
+      surface: 'concrete',
+    });
   }
 
   private resolveAuthoritativeMelee(
     attacker: HostPlayer,
     input: PlayerInput,
-    melee: {
-      kind: 'bonk' | 'slash' | 'stab';
-      weaponId: WeaponId;
-      reachM: number;
-      damageHead: number;
-      damageBody: number;
-      damageLegs: number;
-    },
+    melee: MeleeEvent,
     interpTick: number,
   ): void {
     const baseYaw = dequantizeYaw(input.yawQ);
@@ -513,22 +797,13 @@ export class HostServer {
       enemyProxies,
     );
 
-    this.emitReliableToAll({
-      type: 'melee',
-      attackerId: attacker.id,
-      kind: melee.kind,
-      weapon: melee.weaponId,
-      hitWorld: res.hitKind === 'world',
-      hx: res.x,
-      hy: res.y,
-      hz: res.z,
-      nx: res.nx,
-      ny: res.ny,
-      nz: res.nz,
-      surface: res.surface,
-    });
-
     if (res.hitKind === 'dummy' && res.dummyId !== null && res.hitZone) {
+      // Lock swing so it cannot double-hit on subsequent ticks of the active hit window
+      markMeleeHitResolved(attacker.weapon);
+      const victim = this.players.get(res.dummyId);
+      if (victim && victim.alive) {
+        victim.state = applyMeleeKnockback(victim.state, dirX, dirZ, melee.knockbackSpeed, 1.9);
+      }
       this.applyAuthoritativeDamage(
         attacker,
         res.dummyId,
@@ -539,7 +814,27 @@ export class HostServer {
         res.z,
         melee.weaponId,
         melee.kind,
+        Boolean(res.backstab),
       );
+      return;
+    }
+
+    if (res.hitKind === 'world' && melee.isFirstActiveTick) {
+      this.emitReliableToAll({
+        type: 'melee',
+        attackerId: attacker.id,
+        kind: melee.kind,
+        weapon: melee.weaponId,
+        chargeFrac: melee.chargeFrac,
+        hitWorld: true,
+        hx: res.x,
+        hy: res.y,
+        hz: res.z,
+        nx: res.nx,
+        ny: res.ny,
+        nz: res.nz,
+        surface: res.surface,
+      });
     }
   }
 
@@ -552,7 +847,8 @@ export class HostServer {
     hy: number,
     hz: number,
     weapon: WeaponId,
-    meleeKind?: 'bonk' | 'slash' | 'stab',
+    meleeKind?: Exclude<MeleeKind, 'none'>,
+    backstab = false,
   ): void {
     const victim = this.players.get(victimId);
     if (!victim || !victim.alive) return;
@@ -567,13 +863,15 @@ export class HostServer {
       attacker.kills++;
     }
 
+    const isHeadshot = !meleeKind && zone === 'head';
+
     this.emitReliableToAll({
       type: 'hit',
       attackerId: attacker.id,
       attackerName: attacker.name,
       attackerTeam: attacker.team,
       victimId: victim.id,
-      zone,
+      zone: meleeKind ? 'body' : zone,
       damage,
       killed,
       victimHp: victim.hp,
@@ -585,6 +883,7 @@ export class HostServer {
       hz,
       weapon,
       meleeKind,
+      backstab: backstab || undefined,
     });
 
     if (killed) {
@@ -597,7 +896,8 @@ export class HostServer {
         victimTeam: victim.team,
         weapon,
         meleeKind,
-        headshot: zone === 'head',
+        headshot: isHeadshot,
+        backstab: backstab || undefined,
         timestampMs: Date.now(),
       };
       this.emitReliableToAll({ type: 'kill', event });
@@ -708,7 +1008,13 @@ export class HostServer {
     return out;
   }
 
-  private spawnPlayerRecord(id: number, name: string, team: TeamId, isHost: boolean): HostPlayer {
+  private spawnPlayerRecord(
+    id: number,
+    name: string,
+    team: TeamId,
+    isHost: boolean,
+    loadout: PlayerLoadout = DEFAULT_LOADOUT,
+  ): HostPlayer {
     const sp = this.pickBestSpawn(team, id);
     const state = createInitialPlayerState(this.world);
     state.x = sp.x;
@@ -716,13 +1022,17 @@ export class HostServer {
     state.z = sp.z;
     state.yaw = sp.yaw;
 
+    const cleanLoadout = { ...loadout };
+    const weapon = createInitialWeaponState(cleanLoadout.primary, cleanLoadout);
+
     const player: HostPlayer = {
       id,
       name,
       team,
       isHost,
+      loadout: cleanLoadout,
       state,
-      weapon: createInitialWeaponState('rifle'),
+      weapon,
       hp: 100,
       alive: true,
       respawnTimerSec: 0,
@@ -731,7 +1041,7 @@ export class HostServer {
       pingMs: 0,
       lastProcessedInputTick: 0,
       pendingInputs: [],
-      lastWeaponSlot: 0,
+      lastWeaponSlot: weaponIdToCode(weapon.active),
       packetWindowSec: 0,
       packetCountInWindow: 0,
       rng: new SeededRng(0x5eed0000 ^ (id * 7919)),
@@ -748,11 +1058,11 @@ export class HostServer {
     fresh.z = sp.z;
     fresh.yaw = sp.yaw;
     p.state = fresh;
-    p.weapon = createInitialWeaponState('rifle');
+    p.weapon = createInitialWeaponState(p.loadout.primary, p.loadout);
     p.hp = 100;
     p.alive = true;
     p.respawnTimerSec = 0;
-    p.lastWeaponSlot = 0;
+    p.lastWeaponSlot = weaponIdToCode(p.weapon.active);
 
     this.emitReliableToAll({
       type: 'respawn',

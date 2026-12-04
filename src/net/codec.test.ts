@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { InputButton, quantizePitch, quantizeYaw } from '../sim';
+import { ALL_WEAPON_IDS, InputButton, quantizePitch, quantizeYaw } from '../sim';
 import {
   InputSamplePacket,
   PacketType,
@@ -34,7 +34,7 @@ describe('net/ binary DataView packet codec', () => {
           pitchQ: quantizePitch(-0.34),
           buttons: InputButton.MELEE,
         },
-        weaponSlot: 2,
+        weaponSlot: 6,
         interpTick: 97,
       },
       {
@@ -46,7 +46,7 @@ describe('net/ binary DataView packet codec', () => {
           pitchQ: quantizePitch(0.5),
           buttons: InputButton.CROUCH | InputButton.LEAN_LEFT,
         },
-        weaponSlot: 1,
+        weaponSlot: 5,
         interpTick: 98,
       },
     ];
@@ -63,13 +63,13 @@ describe('net/ binary DataView packet codec', () => {
     expect(decoded.samples).toEqual(samples);
   });
 
-  it('encodes a 10-player SNAPSHOT under 300 bytes with 1 mm position precision', () => {
+  it('encodes a 10-player SNAPSHOT under 300 bytes with 1 mm position precision and all 10 weapon IDs', () => {
     const players: NetPlayerSnapshot[] = Array.from({ length: 10 }, (_, i) => ({
       id: i + 1,
       team: i % 2 === 0 ? 'red' : 'blue',
       alive: i !== 7,
       hp: i === 7 ? 0 : 100 - i * 7,
-      weapon: i % 3 === 0 ? 'rifle' : i % 3 === 1 ? 'pistol' : 'knife',
+      weapon: ALL_WEAPON_IDS[i % ALL_WEAPON_IDS.length]!,
       flags: NetPlayerFlags.GROUNDED | (i === 2 ? NetPlayerFlags.ADS : 0),
       x: -54.123 + i * 11.345,
       y: i * 0.456,

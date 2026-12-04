@@ -1,20 +1,19 @@
-import { HitZone, MeleeKind, SurfaceType, WeaponId } from '../sim';
+import { ALL_WEAPON_IDS, GrenadeWeaponId, HitZone, MeleeKind, PlayerLoadout, SurfaceType, WeaponId } from '../sim';
 
-export const NET_PROTOCOL_VERSION = 1;
+export const NET_PROTOCOL_VERSION = 2;
 
 export type TeamId = 'red' | 'blue';
 export type NetMapId = 'tactical' | 'gym';
 
+export const WEAPON_CODE_COUNT = ALL_WEAPON_IDS.length;
+
 export function weaponIdToCode(id: WeaponId): number {
-  if (id === 'rifle') return 0;
-  if (id === 'pistol') return 1;
-  return 2;
+  const idx = ALL_WEAPON_IDS.indexOf(id);
+  return idx >= 0 ? idx : 0;
 }
 
 export function codeToWeaponId(code: number): WeaponId {
-  if (code === 1) return 'pistol';
-  if (code === 2) return 'knife';
-  return 'rifle';
+  return ALL_WEAPON_IDS[code] ?? 'ak47';
 }
 
 export function teamToCode(team: TeamId): number {
@@ -71,6 +70,7 @@ export interface KillFeedEvent {
   weapon: WeaponId;
   meleeKind?: MeleeKind;
   headshot: boolean;
+  backstab?: boolean;
   timestampMs: number;
 }
 
@@ -83,6 +83,7 @@ export type ReliableMessage =
       type: 'hello';
       protocol: number;
       name: string;
+      loadout?: PlayerLoadout;
     }
   | {
       type: 'welcome';
@@ -100,6 +101,10 @@ export type ReliableMessage =
   | {
       type: 'roster';
       roster: RosterEntry[];
+    }
+  | {
+      type: 'set_loadout';
+      loadout: PlayerLoadout;
     }
   | {
       type: 'shot';
@@ -123,6 +128,7 @@ export type ReliableMessage =
       attackerId: number;
       kind: MeleeKind;
       weapon: WeaponId;
+      chargeFrac?: number;
       hitWorld: boolean;
       hx: number;
       hy: number;
@@ -131,6 +137,33 @@ export type ReliableMessage =
       ny: number;
       nz: number;
       surface: SurfaceType;
+    }
+  | {
+      type: 'grenade_spawn';
+      id: number;
+      ownerId: number;
+      ownerTeam: TeamId;
+      kind: GrenadeWeaponId;
+      x: number;
+      y: number;
+      z: number;
+      vx: number;
+      vy: number;
+      vz: number;
+      fuseSec: number;
+    }
+  | {
+      type: 'grenade_detonate';
+      id: number;
+      kind: GrenadeWeaponId;
+      x: number;
+      y: number;
+      z: number;
+    }
+  | {
+      type: 'flash_blind';
+      victimId: number;
+      durationSec: number;
     }
   | {
       type: 'hit';
@@ -150,6 +183,7 @@ export type ReliableMessage =
       hz: number;
       weapon: WeaponId;
       meleeKind?: MeleeKind;
+      backstab?: boolean;
     }
   | {
       type: 'kill';
