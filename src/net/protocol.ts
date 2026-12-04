@@ -135,11 +135,16 @@ export type ReliableMessage =
   | {
       type: 'hit';
       attackerId: number;
+      attackerName: string;
+      attackerTeam: TeamId;
       victimId: number;
       zone: HitZone;
       damage: number;
       killed: boolean;
       victimHp: number;
+      ax: number;
+      ay: number;
+      az: number;
       hx: number;
       hy: number;
       hz: number;

@@ -271,49 +271,49 @@ canvas {
   background: #60a5fa;
 }
 
-/* Crosshair Hitmarker */
+/* Crosshair Hitmarker (crisp outer ticks — never blocks center sightline in ADS) */
 .hitmarker {
   position: fixed;
   left: 50%;
   top: 50%;
-  width: 28px;
-  height: 28px;
-  transform: translate(-50%, -50%) scale(0.8);
+  width: 34px;
+  height: 34px;
+  transform: translate(-50%, -50%) scale(0.85);
   pointer-events: none;
   opacity: 0;
   z-index: 12;
-  transition: opacity 0.11s ease, transform 0.08s ease;
+  transition: opacity 0.1s ease, transform 0.07s ease;
 }
 
 .hitmarker.visible {
-  opacity: 1;
+  opacity: 0.92;
   transform: translate(-50%, -50%) scale(1);
 }
 
 .hitmarker.kill {
-  transform: translate(-50%, -50%) scale(1.22);
+  transform: translate(-50%, -50%) scale(1.16);
 }
 
 .hm-tick {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 8px;
-  height: 2px;
-  background: #ffffff;
-  box-shadow: 0 0 3px rgba(0, 0, 0, 0.85);
+  width: 6px;
+  height: 1.5px;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.85);
   transform-origin: center;
 }
 
 .hitmarker.headshot .hm-tick {
-  background: #ff4d4f;
-  box-shadow: 0 0 6px rgba(255, 77, 79, 0.75);
+  background: rgba(255, 88, 90, 0.9);
+  box-shadow: 0 0 3px rgba(255, 77, 79, 0.45);
 }
 
-.hm-tl { transform: translate(-11px, -8px) rotate(45deg); }
-.hm-tr { transform: translate(3px, -8px) rotate(-45deg); }
-.hm-bl { transform: translate(-11px, 6px) rotate(-45deg); }
-.hm-br { transform: translate(3px, 6px) rotate(45deg); }
+.hm-tl { transform: translate(-13px, -10px) rotate(45deg); }
+.hm-tr { transform: translate(7px, -10px) rotate(-45deg); }
+.hm-bl { transform: translate(-13px, 9px) rotate(-45deg); }
+.hm-br { transform: translate(7px, 9px) rotate(45deg); }
 
 /* Floating damage numbers */
 .damage-layer {
@@ -989,26 +989,166 @@ input[type='range'] {
   font-size: 11px;
 }
 
-/* Respawn banner */
-.hud-respawn {
+/* Screen-edge Damage Vignette (flashes red on hit, pulses softly on low HP) */
+.damage-vignette {
   position: fixed;
-  top: 34%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  padding: 14px 26px;
-  border-radius: 12px;
-  background: rgba(15, 10, 14, 0.84);
-  border: 1px solid rgba(248, 113, 113, 0.45);
-  color: #fecaca;
-  font-size: 15px;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  inset: 0;
   pointer-events: none;
-  z-index: 16;
+  z-index: 11;
+  opacity: 0;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(220, 38, 38, 0) 48%,
+    rgba(220, 38, 38, 0.42) 82%,
+    rgba(153, 27, 27, 0.78) 100%
+  );
+  transition: opacity 0.08s ease-out;
 }
 
-.hud-respawn.hidden {
-  display: none;
+/* Directional Hit Arc Container centered around crosshair */
+.hit-dir-layer {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 210px;
+  height: 210px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 13;
 }
+
+.hit-dir-arc {
+  position: absolute;
+  inset: 0;
+  transform-origin: center;
+  will-change: transform, opacity;
+}
+
+.hit-dir-arc::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  width: 48px;
+  height: 14px;
+  transform: translateX(-50%);
+  background: linear-gradient(to bottom, rgba(255, 62, 68, 0.96), rgba(255, 62, 68, 0.1));
+  clip-path: polygon(50% 0%, 100% 100%, 76% 100%, 50% 42%, 24% 100%, 0% 100%);
+  filter: drop-shadow(0 0 8px rgba(255, 50, 60, 0.85));
+}
+
+/* Rich Death Screen Overlay + Cinematic Red/Dark Tint */
+.death-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 18;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(16, 8, 12, 0.18) 25%,
+    rgba(30, 6, 10, 0.62) 78%,
+    rgba(18, 4, 8, 0.86) 100%
+  );
+  backdrop-filter: saturate(0.45) contrast(1.06);
+  opacity: 1;
+  transition: opacity 0.2s ease;
+}
+
+.death-overlay.hidden {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.death-card {
+  width: 380px;
+  max-width: calc(100vw - 32px);
+  padding: 22px 26px;
+  border-radius: 16px;
+  background: rgba(12, 14, 22, 0.88);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.65), 0 0 32px rgba(239, 68, 68, 0.18);
+  text-align: center;
+  animation: deathCardPop 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes deathCardPop {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.death-kicker {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: #f87171;
+  margin-bottom: 6px;
+}
+
+.death-killer {
+  font-size: 24px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  color: #f8fafc;
+  margin-bottom: 10px;
+}
+
+.death-killer.red {
+  color: #fca5a5;
+}
+
+.death-killer.blue {
+  color: #93c5fd;
+}
+
+.death-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+  font-weight: 700;
+  color: #cbd5e1;
+  margin-bottom: 16px;
+}
+
+.death-meta .hs-tag {
+  color: #fbbf24;
+}
+
+.death-timer-label {
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #94a3b8;
+  margin-bottom: 8px;
+}
+
+.death-bar-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.death-bar-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ef4444, #fbbf24);
+  transition: width 0.06s linear;
+}
+
 

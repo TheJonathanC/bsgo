@@ -163,29 +163,77 @@ export class EffectsManager {
     );
   }
 
-  spawnTracer(start: THREE.Vector3, end: THREE.Vector3): void {
+  spawnTracer(start: THREE.Vector3, end: THREE.Vector3, isRemote = false): void {
     const delta = new THREE.Vector3().subVectors(end, start);
     const len = delta.length();
-    if (len < 0.8) return;
+    if (len < 0.6) return;
 
-    const beamLen = Math.min(len * 0.82, 22);
-    const geo = new THREE.CylinderGeometry(0.0045, 0.007, beamLen, 6, 1, true);
+    const beamLen = isRemote ? Math.min(len * 0.94, 42) : Math.min(len * 0.82, 24);
+    const rTip = isRemote ? 0.011 : 0.0045;
+    const rTail = isRemote ? 0.016 : 0.007;
+    const geo = new THREE.CylinderGeometry(rTip, rTail, beamLen, 6, 1, true);
     geo.rotateX(Math.PI / 2);
     const mat = new THREE.MeshBasicMaterial({
-      color: 0xffe49e,
+      color: isRemote ? 0xffd26a : 0xffe49e,
       transparent: true,
-      opacity: 0.92,
+      opacity: isRemote ? 0.98 : 0.92,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
 
     const mesh = new THREE.Mesh(geo, mat);
-    const mid = start.clone().lerp(end, 0.55);
+    const mid = start.clone().lerp(end, isRemote ? 0.5 : 0.55);
     mesh.position.copy(mid);
     mesh.lookAt(end);
     this.scene.add(mesh);
 
-    this.tracers.push({ mesh, mat, age: 0, duration: 0.065 });
+    this.tracers.push({ mesh, mat, age: 0, duration: isRemote ? 0.11 : 0.068 });
+  }
+
+  /**
+   * Renders a crisp 3rd-person muzzle flash starburst at another player's gun barrel
+   * so players immediately see who is firing even across Mid/Sites.
+   */
+  spawnRemoteMuzzleFlash(muzzlePos: THREE.Vector3, targetPos: THREE.Vector3): void {
+    const group = new THREE.Group();
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xffcf5c,
+      transparent: true,
+      opacity: 0.96,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
+    const coreGeo = new THREE.SphereGeometry(0.11, 8, 6);
+    const core = new THREE.Mesh(coreGeo, mat);
+    const spikeGeo = new THREE.ConeGeometry(0.085, 0.42, 6);
+    spikeGeo.rotateX(Math.PI / 2);
+    const spike = new THREE.Mesh(spikeGeo, mat);
+    spike.position.z = 0.16;
+
+    group.add(core, spike);
+    group.position.copy(muzzlePos);
+    group.lookAt(targetPos);
+    this.scene.add(group);
+
+    // Track via tracers array by attaching a tiny wrapper mesh or updating directly:
+    // Reuse a dedicated single-mesh starburst by merging into core mesh? Even cleaner:
+    // add both meshes to tracers with identical short 65 ms lifetime!
+    group.remove(core, spike);
+    this.scene.remove(group);
+
+    core.position.copy(muzzlePos);
+    this.scene.add(core);
+    this.tracers.push({ mesh: core, mat, age: 0, duration: 0.065 });
+
+    const spikeMat = mat.clone();
+    const dir = new THREE.Vector3().subVectors(targetPos, muzzlePos).normalize();
+    spike.position.copy(muzzlePos).addScaledVector(dir, 0.14);
+    spike.lookAt(targetPos);
+    spike.material = spikeMat;
+    this.scene.add(spike);
+    this.tracers.push({ mesh: spike, mat: spikeMat, age: 0, duration: 0.065 });
   }
 
   spawnBulletDecal(point: THREE.Vector3, normal: THREE.Vector3): void {

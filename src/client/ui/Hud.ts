@@ -1,11 +1,29 @@
-import { HitZone, MovementTunables, PlayerState, WEAPONS, WeaponState, len2 } from '../../sim';
-import { KillFeedEvent } from '../../net/protocol';
+import { HitZone, MeleeKind, MovementTunables, PlayerState, WEAPONS, WeaponId, WeaponState, len2 } from '../../sim';
+import { KillFeedEvent, TeamId } from '../../net/protocol';
 import { APP_BUILD_LABEL, APP_VERSION } from '../../version';
 import { NetStatusSnapshot } from '../net/NetClient';
 import { ClientSettings, formatKeyCode, sanitizePlayerName } from '../settings';
 
 export type MapId = 'tactical' | 'gym';
 export type SpawnSide = 'red' | 'blue';
+
+export interface DeathInfo {
+  killerName: string;
+  killerTeam: TeamId;
+  weapon: WeaponId;
+  meleeKind?: MeleeKind;
+  headshot: boolean;
+  damage: number;
+  respawnSec: number;
+}
+
+interface HitDirEntry {
+  el: HTMLDivElement;
+  ax: number;
+  az: number;
+  age: number;
+  maxAge: number;
+}
 
 export interface HudCallbacks {
   onResume: () => void;
@@ -32,9 +50,17 @@ export class Hud {
 
   private readonly hitmarkerEl: HTMLDivElement;
   private readonly damageLayerEl: HTMLDivElement;
+  private readonly damageVignetteEl: HTMLDivElement;
+  private readonly hitDirLayerEl: HTMLDivElement;
   private readonly netBadgeEl: HTMLDivElement;
   private readonly killFeedEl: HTMLDivElement;
-  private readonly respawnBannerEl: HTMLDivElement;
+
+  // Rich Death Screen overlay
+  private readonly deathOverlayEl: HTMLDivElement;
+  private readonly deathKillerEl: HTMLDivElement;
+  private readonly deathMetaEl: HTMLDivElement;
+  private readonly deathTimerEl: HTMLDivElement;
+  private readonly deathBarFillEl: HTMLDivElement;
 
   private readonly healthValEl: HTMLDivElement;
   private readonly healthFillEl: HTMLDivElement;
@@ -80,6 +106,12 @@ export class Hud {
   private toastHideTimer: number | null = null;
   private hitmarkerHideTimer: number | null = null;
 
+  // Combat feedback state
+  private damageFlashAlpha = 0;
+  private readonly hitDirs: HitDirEntry[] = [];
+  private deathTimerRemaining = 0;
+  private deathTimerTotal = 3.0;
+
   constructor(
     root: HTMLElement,
     settings: ClientSettings,
@@ -109,9 +141,15 @@ export class Hud {
       <span class="hm-tick hm-br"></span>
     `;
 
-    // Damage numbers layer
+    // Damage numbers, directional hit arcs & red edge vignette
     this.damageLayerEl = document.createElement('div');
     this.damageLayerEl.className = 'damage-layer';
+
+    this.damageVignetteEl = document.createElement('div');
+    this.damageVignetteEl.className = 'damage-vignette';
+
+    this.hitDirLayerEl = document.createElement('div');
+    this.hitDirLayerEl.className = 'hit-dir-layer';
 
     // Top-left version watermark + live net/ping badge
     const versionEl = document.createElement('div');
@@ -134,9 +172,30 @@ export class Hud {
     this.killFeedEl = document.createElement('div');
     this.killFeedEl.className = 'hud-killfeed';
 
-    this.respawnBannerEl = document.createElement('div');
-    this.respawnBannerEl.className = 'hud-respawn hidden';
-    this.respawnBannerEl.textContent = 'ELIMINATED · RESPAWNING...';
+    // Rich Death Overlay Card
+    this.deathOverlayEl = document.createElement('div');
+    this.deathOverlayEl.className = 'death-overlay hidden';
+    const deathCard = document.createElement('div');
+    deathCard.className = 'death-card';
+    const deathKicker = document.createElement('div');
+    deathKicker.className = 'death-kicker';
+    deathKicker.textContent = 'ELIMINATED BY';
+    this.deathKillerEl = document.createElement('div');
+    this.deathKillerEl.className = 'death-killer';
+    this.deathKillerEl.textContent = 'ENEMY';
+    this.deathMetaEl = document.createElement('div');
+    this.deathMetaEl.className = 'death-meta';
+    this.deathMetaEl.textContent = 'AK-VANDAL';
+    this.deathTimerEl = document.createElement('div');
+    this.deathTimerEl.className = 'death-timer-label';
+    this.deathTimerEl.textContent = 'Respawning in 3.0s';
+    const deathBarTrack = document.createElement('div');
+    deathBarTrack.className = 'death-bar-track';
+    this.deathBarFillEl = document.createElement('div');
+    this.deathBarFillEl.className = 'death-bar-fill';
+    deathBarTrack.appendChild(this.deathBarFillEl);
+    deathCard.append(deathKicker, this.deathKillerEl, this.deathMetaEl, this.deathTimerEl, deathBarTrack);
+    this.deathOverlayEl.appendChild(deathCard);
 
     // Counter-strafe stop-time toast
     this.counterStrafeToastEl = document.createElement('div');
@@ -457,14 +516,16 @@ export class Hud {
     this.pauseOverlayEl.appendChild(card);
 
     root.append(
+      this.damageVignetteEl,
       this.crosshairEl,
       this.hitmarkerEl,
+      this.hitDirLayerEl,
       this.damageLayerEl,
       versionEl,
       this.netBadgeEl,
       corners,
       this.killFeedEl,
-      this.respawnBannerEl,
+      this.deathOverlayEl,
       this.counterStrafeToastEl,
       healthCard,
       bottom,
@@ -561,13 +622,112 @@ export class Hud {
     window.setTimeout(() => row.remove(), 6000);
   }
 
+  triggerDamageTaken(attackerX: number, attackerZ: number, damage: number, isHeadshot: boolean): void {
+    // Flash screen-edge crimson vignette (stronger for big hits / headshots)
+    const boost = Math.min(1, 0.42 + (damage / 100) * 0.55 + (isHeadshot ? 0.2 : 0));
+    this.damageFlashAlpha = Math.max(this.damageFlashAlpha, boost);
+
+    // Spawn directional hit chevron pointing toward attacker world (ax, az)
+    const el = document.createElement('div');
+    el.className = 'hit-dir-arc';
+    this.hitDirLayerEl.appendChild(el);
+    this.hitDirs.push({
+      el,
+      ax: attackerX,
+      az: attackerZ,
+      age: 0,
+      maxAge: 0.95,
+    });
+    if (this.hitDirs.length > 6) {
+      const oldest = this.hitDirs.shift();
+      oldest?.el.remove();
+    }
+  }
+
+  showDeathScreen(info: DeathInfo): void {
+    this.deathKillerEl.textContent = info.killerName;
+    this.deathKillerEl.className = `death-killer ${info.killerTeam}`;
+
+    const weaponLabel = info.meleeKind ? info.meleeKind.toUpperCase() : WEAPONS[info.weapon].name;
+    this.deathMetaEl.innerHTML = info.headshot
+      ? `<span>${weaponLabel}</span><span class="hs-tag">★ HEADSHOT</span><span>-${info.damage} HP</span>`
+      : `<span>${weaponLabel}</span><span>-${info.damage} HP</span>`;
+
+    this.deathTimerTotal = Math.max(0.5, info.respawnSec);
+    this.deathTimerRemaining = this.deathTimerTotal;
+    this.deathTimerEl.textContent = `Respawning in ${this.deathTimerRemaining.toFixed(1)}s`;
+    this.deathBarFillEl.style.width = '100%';
+    this.deathOverlayEl.classList.remove('hidden');
+  }
+
+  hideDeathScreen(): void {
+    this.deathTimerRemaining = 0;
+    this.deathOverlayEl.classList.add('hidden');
+  }
+
+  updateCombatFx(frameSec: number, playerX: number, playerZ: number, camYaw: number, hp: number, alive: boolean): void {
+    // 1. Decay damage vignette flash + soft low-HP red edge glow when < 35 HP
+    this.damageFlashAlpha = Math.max(0, this.damageFlashAlpha - frameSec * 2.1);
+    const lowHpBase = alive && hp > 0 && hp < 35 ? ((35 - hp) / 35) * 0.34 : 0;
+    const vignetteOpacity = alive ? Math.min(0.95, Math.max(this.damageFlashAlpha, lowHpBase)) : 0;
+    this.damageVignetteEl.style.opacity = vignetteOpacity.toFixed(3);
+
+    // 2. Rotate & fade live directional hit chevrons relative to player's live camera yaw
+    if (this.hitDirs.length > 0) {
+      const fwdX = -Math.sin(camYaw);
+      const fwdZ = -Math.cos(camYaw);
+      const rightX = Math.cos(camYaw);
+      const rightZ = -Math.sin(camYaw);
+
+      for (let i = this.hitDirs.length - 1; i >= 0; i--) {
+        const entry = this.hitDirs[i]!;
+        entry.age += frameSec;
+        if (entry.age >= entry.maxAge) {
+          entry.el.remove();
+          this.hitDirs.splice(i, 1);
+          continue;
+        }
+        const dx = entry.ax - playerX;
+        const dz = entry.az - playerZ;
+        const dotFwd = dx * fwdX + dz * fwdZ;
+        const dotRight = dx * rightX + dz * rightZ;
+        const deg = (Math.atan2(dotRight, dotFwd) * 180) / Math.PI;
+        const alpha = 1 - (entry.age / entry.maxAge) ** 1.4;
+        entry.el.style.transform = `rotate(${deg.toFixed(1)}deg)`;
+        entry.el.style.opacity = alpha.toFixed(3);
+      }
+    }
+
+    // 3. Death screen live respawn countdown bar
+    if (!alive) {
+      this.crosshairEl.style.visibility = 'hidden';
+      if (this.deathOverlayEl.classList.contains('hidden')) {
+        this.deathOverlayEl.classList.remove('hidden');
+      }
+      this.deathTimerRemaining = Math.max(0, this.deathTimerRemaining - frameSec);
+      this.deathTimerEl.textContent =
+        this.deathTimerRemaining > 0.05
+          ? `Respawning in ${this.deathTimerRemaining.toFixed(1)}s`
+          : 'Deploying...';
+      const pct = Math.min(100, Math.max(0, (this.deathTimerRemaining / this.deathTimerTotal) * 100));
+      this.deathBarFillEl.style.width = `${pct.toFixed(1)}%`;
+    } else {
+      this.crosshairEl.style.visibility = 'visible';
+      if (!this.deathOverlayEl.classList.contains('hidden')) {
+        this.deathOverlayEl.classList.add('hidden');
+      }
+    }
+  }
+
   updateHealthAndNet(hp: number, alive: boolean, team: 'red' | 'blue', inRoom: boolean, pingMs: number, roomCode: string | null, mode: 'solo' | 'host' | 'client', playerCount: number): void {
     const clamped = Math.max(0, Math.min(100, Math.round(hp)));
     this.healthValEl.textContent = String(clamped);
     this.healthFillEl.style.width = `${clamped}%`;
     this.healthFillEl.style.background = clamped > 55 ? '#34d399' : clamped > 25 ? '#fbbf24' : '#f87171';
     this.healthTeamLblEl.textContent = inRoom ? `${team.toUpperCase()} TEAM · HP` : 'HEALTH';
-    this.respawnBannerEl.classList.toggle('hidden', alive);
+    if (alive && !this.deathOverlayEl.classList.contains('hidden')) {
+      this.hideDeathScreen();
+    }
 
     if (inRoom && roomCode) {
       const roleTag = mode === 'host' ? 'HOST' : 'PEER';

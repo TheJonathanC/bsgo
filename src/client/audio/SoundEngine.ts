@@ -109,6 +109,64 @@ export class SoundEngine {
     this.playBuffer(buf, weaponId === 'rifle' ? 0.95 : 0.85, 0.975, 1.025);
   }
 
+  /**
+   * Plays another player's gunshot with stereo panning (-1 left .. +1 right),
+   * smooth distance attenuation, and subtle distance low-pass damping.
+   */
+  playRemoteGunshot(weaponId: WeaponId, distanceM: number, pan: number): void {
+    if (!this.ctx || !this.compressor || this.volume <= 0.001 || this.ctx.state !== 'running') return;
+    const bank = weaponId === 'rifle' ? this.rifleShots : this.pistolShots;
+    if (bank.length === 0) return;
+    const buf = bank[this.shotCursor++ % bank.length]!;
+
+    const dist = Math.max(1, distanceM);
+    const atten = Math.min(0.88, Math.max(0.08, 1 / (1 + dist * 0.055)));
+    const gainLevel = atten * (weaponId === 'rifle' ? 0.92 : 0.8);
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = 0.96 + Math.random() * 0.08;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = Math.max(1100, 12000 - dist * 165);
+
+    const g = this.ctx.createGain();
+    g.gain.value = gainLevel;
+
+    src.connect(filter);
+    filter.connect(g);
+
+    if (typeof this.ctx.createStereoPanner === 'function') {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = Math.max(-1, Math.min(1, pan));
+      g.connect(panner);
+      panner.connect(this.compressor);
+    } else {
+      g.connect(this.compressor);
+    }
+
+    src.start(this.ctx.currentTime);
+  }
+
+  /**
+   * Plays visceral impact audio when the local player takes damage.
+   */
+  playDamaged(headshot: boolean): void {
+    if (headshot) {
+      this.playBuffer(this.meleeBonkBuf, 0.95, 1.18, 1.26);
+      this.playBuffer(this.hitHeadBuf, 0.65, 0.72, 0.78);
+    } else {
+      this.playBuffer(this.hitBodyBuf, 0.92, 0.74, 0.84);
+      this.playBuffer(this.landBuf, 0.55, 0.82, 0.92);
+    }
+  }
+
+  playDeath(): void {
+    this.playBuffer(this.landBuf, 0.95, 0.55, 0.62);
+    this.playBuffer(this.meleeBonkBuf, 0.7, 0.62, 0.68, 0.02);
+  }
+
   playDryFire(): void {
     this.playBuffer(this.dryFireBuf, 0.55, 0.96, 1.04);
   }

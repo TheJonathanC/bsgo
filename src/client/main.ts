@@ -95,17 +95,20 @@ function bootstrap(): void {
   let accumulator = 0;
   let lastFrameMs = performance.now();
 
-  // Continuous Source-style stair camera smoother + landing dip + run FOV kick
+  // Continuous Source-style stair camera smoother + landing dip + run FOV kick + death fall anim
   let smoothCameraFeetY = currState.y;
   let smoothSpeedFov = 0;
   let landDipY = 0;
   let landDipVel = 0;
+  let deathAnimTime = 0;
+  let deathRollSign = 1;
 
   const muzzleWorldScratch = new THREE.Vector3();
   const ejectWorldScratch = new THREE.Vector3();
   const hitPointScratch = new THREE.Vector3();
   const hitNormalScratch = new THREE.Vector3();
   const remoteOriginScratch = new THREE.Vector3();
+  const remoteDirScratch = new THREE.Vector3();
   const camRightScratch = new THREE.Vector3();
   const camUpScratch = new THREE.Vector3();
   const camFwdScratch = new THREE.Vector3();
@@ -122,6 +125,8 @@ function bootstrap(): void {
     smoothCameraFeetY = currState.y;
     landDipY = 0;
     landDipVel = 0;
+    deathAnimTime = 0;
+    hud.hideDeathScreen();
     input.setOrientation(yaw, 0);
   };
 
@@ -149,13 +154,33 @@ function bootstrap(): void {
     const localId = net.getLocalPlayerId();
 
     if (msg.type === 'shot') {
-      // Remote shooter VFX & sound (local shooter already played zero-latency VFX)
+      // Remote shooter VFX & spatialized sound (local shooter already played zero-latency VFX)
       if (msg.shooterId !== localId) {
-        sound.playGunshot(msg.weapon);
-        remoteOriginScratch.set(msg.ox, msg.oy - 0.16, msg.oz);
+        const dx = msg.ox - currState.x;
+        const dy = msg.oy - (currState.y + 1.5);
+        const dz = msg.oz - currState.z;
+        const dist = Math.hypot(dx, dy, dz);
+        const yaw = input.getLiveYaw();
+        const rightX = Math.cos(yaw);
+        const rightZ = -Math.sin(yaw);
+        const horizDist = Math.max(0.5, Math.hypot(dx, dz));
+        const pan = clamp((dx * rightX + dz * rightZ) / horizDist, -1, 1);
+        sound.playRemoteGunshot(msg.weapon, dist, pan);
+
         hitPointScratch.set(msg.hx, msg.hy, msg.hz);
         hitNormalScratch.set(msg.nx, msg.ny, msg.nz);
-        if (msg.isTracer) effects.spawnTracer(remoteOriginScratch, hitPointScratch);
+        remoteOriginScratch.set(msg.ox, msg.oy - 0.14, msg.oz);
+        remoteDirScratch.subVectors(hitPointScratch, remoteOriginScratch);
+        if (remoteDirScratch.lengthSq() > 0.01) {
+          remoteDirScratch.normalize();
+          // Offset slightly forward to the remote player's gun barrel tip
+          remoteOriginScratch.addScaledVector(remoteDirScratch, 0.45);
+        }
+
+        // Always show bright 3rd-person muzzle flash + bullet tracer for OTHER players' shots!
+        effects.spawnRemoteMuzzleFlash(remoteOriginScratch, hitPointScratch);
+        effects.spawnTracer(remoteOriginScratch, hitPointScratch, true);
+
         if (msg.hitWorld) {
           effects.spawnImpact(hitPointScratch, hitNormalScratch, msg.surface, false);
           effects.spawnBulletDecal(hitPointScratch, hitNormalScratch);
@@ -191,8 +216,29 @@ function bootstrap(): void {
           hud.spawnDamageNumber(proj.x, proj.y, msg.damage, msg.zone, msg.killed);
         }
       } else if (msg.victimId === localId) {
-        // Subtle camera impact punch when taking damage
-        landDipVel -= 0.75;
+        const isHs = msg.zone === 'head';
+        hud.triggerDamageTaken(msg.ax, msg.az, msg.damage, isHs);
+        sound.playDamaged(isHs);
+        // Visceral camera impact flinch
+        landDipVel -= isHs ? 1.55 : 0.95;
+
+        if (msg.killed) {
+          sound.playDeath();
+          deathAnimTime = 0;
+          // Roll camera away from the incoming shot side
+          const yaw = input.getLiveYaw();
+          const sideDot = (msg.ax - currState.x) * Math.cos(yaw) + (msg.az - currState.z) * -Math.sin(yaw);
+          deathRollSign = sideDot >= 0 ? -1 : 1;
+          hud.showDeathScreen({
+            killerName: msg.attackerName,
+            killerTeam: msg.attackerTeam,
+            weapon: msg.weapon,
+            meleeKind: msg.meleeKind,
+            headshot: isHs,
+            damage: msg.damage,
+            respawnSec: 3.0,
+          });
+        }
       }
     } else if (msg.type === 'kill') {
       hud.pushKillFeed(msg.event);
@@ -626,17 +672,31 @@ function bootstrap(): void {
     const pose = getCameraPose(smoothedInterp, tunables, liveYaw, livePitch);
     pose.y += landDipY;
 
+    const isAliveNow = netMode === 'solo' || net.isLocalAlive();
+    if (!isAliveNow) {
+      deathAnimTime += frameSec;
+      const t = clamp(deathAnimTime / 0.44, 0, 1);
+      // Smooth cubic fall to floor with subtle settle bounce
+      const fallFrac = 1 - (1 - t) ** 3;
+      const bounce = t > 0.72 ? Math.sin(((t - 0.72) / 0.28) * Math.PI) * 0.05 : 0;
+      pose.y = Math.max(currState.y + 0.22, pose.y - fallFrac * 1.3 + bounce);
+      pose.roll += deathRollSign * fallFrac * 0.58; // ~33 deg floor roll
+      pose.pitch = clamp(pose.pitch + fallFrac * 0.18, -1.2, 0.95);
+    } else {
+      deathAnimTime = 0;
+    }
+
     // Wider dynamic run-speed FOV kick (+4.5° at run speed, up to +6.2° knife-sprint!)
     const hSpeed = len2(currState.vx, currState.vz);
     const speedRatio = Math.max(
       0,
       (hSpeed - tunables.walkSpeed) / Math.max(1, tunables.runSpeed - tunables.walkSpeed),
     );
-    const targetSpeedFov = currWeapon.adsFraction < 0.1 ? Math.min(6.2, speedRatio * 4.5) : 0;
+    const targetSpeedFov = isAliveNow && currWeapon.adsFraction < 0.1 ? Math.min(6.2, speedRatio * 4.5) : 0;
     smoothSpeedFov += (targetSpeedFov - smoothSpeedFov) * (1 - Math.exp(-frameSec * 12));
 
     const activeSpec = WEAPONS[currWeapon.active];
-    const zoom = 1 + (activeSpec.adsZoom - 1) * currWeapon.adsFraction;
+    const zoom = isAliveNow ? 1 + (activeSpec.adsZoom - 1) * currWeapon.adsFraction : 1.0;
     renderer.setZoomAndSpeedFov(zoom, smoothSpeedFov);
 
     // Sync practice dummies OR remote multiplayer beans
@@ -656,14 +716,15 @@ function bootstrap(): void {
     // Pass 1: World + beans + VFX
     const renderStats = renderer.render(pose);
     // Pass 2: Depth-cleared FOV 54° procedural weapon/knife viewmodel (hide while dead)
-    if (netMode === 'solo' || net.isLocalAlive()) {
+    if (isAliveNow) {
       viewmodel.render(renderer.renderer);
     }
 
     hud.update(currState, currWeapon, tunables, nowMs);
+    hud.updateCombatFx(frameSec, currState.x, currState.z, liveYaw, net.getLocalHp(), isAliveNow);
     hud.updateHealthAndNet(
       net.getLocalHp(),
-      netMode === 'solo' || net.isLocalAlive(),
+      isAliveNow,
       net.getLocalTeam(),
       netMode !== 'solo',
       net.getPingMs(),

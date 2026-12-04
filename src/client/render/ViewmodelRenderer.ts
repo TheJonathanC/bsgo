@@ -290,19 +290,19 @@ function buildRifleRig(mats: ViewmodelMaterials, flashTex: THREE.CanvasTexture):
     root.add(tooth);
   }
 
-  // Low-profile open Reflex / Red-Dot Optic (centered at y = 0.086 for crystal-clear ADS!)
-  const opticMount = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.01, 0.058), mats.receiverBlack);
-  opticMount.position.set(0, 0.064, -0.055);
-  const hoodL = new THREE.Mesh(new THREE.BoxGeometry(0.0038, 0.032, 0.044), mats.steelDark);
-  hoodL.position.set(-0.017, 0.085, -0.055);
-  const hoodR = new THREE.Mesh(new THREE.BoxGeometry(0.0038, 0.032, 0.044), mats.steelDark);
-  hoodR.position.set(0.017, 0.085, -0.055);
-  const hoodTop = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.0038, 0.044), mats.steelDark);
-  hoodTop.position.set(0, 0.101, -0.055);
-  const lens = new THREE.Mesh(new THREE.PlaneGeometry(0.031, 0.028), mats.opticGlass);
+  // Low-profile open Reflex / Red-Dot Optic (wide window + pinpoint dot for crystal-clear long-range ADS!)
+  const opticMount = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.009, 0.056), mats.receiverBlack);
+  opticMount.position.set(0, 0.063, -0.055);
+  const hoodL = new THREE.Mesh(new THREE.BoxGeometry(0.0028, 0.036, 0.042), mats.steelDark);
+  hoodL.position.set(-0.021, 0.086, -0.055);
+  const hoodR = new THREE.Mesh(new THREE.BoxGeometry(0.0028, 0.036, 0.042), mats.steelDark);
+  hoodR.position.set(0.021, 0.086, -0.055);
+  const hoodTop = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.0028, 0.042), mats.steelDark);
+  hoodTop.position.set(0, 0.104, -0.055);
+  const lens = new THREE.Mesh(new THREE.PlaneGeometry(0.039, 0.033), mats.opticGlass);
   lens.position.set(0, 0.086, -0.055);
-  // Floating glowing reflex dot inside sight window
-  const reticleDot = new THREE.Mesh(new THREE.CircleGeometry(0.0014, 12), mats.reticleGlow);
+  // Razor-sharp pinpoint reflex dot (0.38 mm radius -> ~3 px dot, never blocks distant heads!)
+  const reticleDot = new THREE.Mesh(new THREE.CircleGeometry(0.00038, 12), mats.reticleGlow);
   reticleDot.position.set(0, 0.086, -0.054);
   root.add(opticMount, hoodL, hoodR, hoodTop, lens, reticleDot);
 
@@ -839,12 +839,16 @@ export class ViewmodelRenderer {
       opticGlass: new THREE.MeshPhysicalMaterial({
         color: 0x8be9fd,
         transparent: true,
-        opacity: 0.11,
-        roughness: 0.05,
-        metalness: 0.1,
+        opacity: 0.04,
+        roughness: 0.04,
+        metalness: 0.08,
         depthWrite: false,
       }),
-      reticleGlow: new THREE.MeshBasicMaterial({ color: 0xff3b47 }),
+      reticleGlow: new THREE.MeshBasicMaterial({
+        color: 0xff3b47,
+        transparent: true,
+        opacity: 0.82,
+      }),
       tritiumGreen: new THREE.MeshBasicMaterial({ color: 0x4ade80 }),
       tritiumWhite: new THREE.MeshBasicMaterial({ color: 0xf1f5f9 }),
     };
