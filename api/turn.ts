@@ -24,8 +24,8 @@ export async function GET(request: Request): Promise<Response> {
     return jsonResponse({ iceServers: DEFAULT_STUN_SERVERS, turnEnabled: false });
   }
 
-  const keyId = process.env.CLOUDFLARE_TURN_KEY_ID;
-  const apiToken = process.env.CLOUDFLARE_TURN_API_TOKEN;
+  const keyId = process.env.CLOUDFLARE_TURN_KEY_ID || process.env.TURN_KEY_ID;
+  const apiToken = process.env.CLOUDFLARE_TURN_API_TOKEN || process.env.TURN_KEY_API_TOKEN;
 
   if (!keyId || !apiToken) {
     return jsonResponse({ iceServers: DEFAULT_STUN_SERVERS, turnEnabled: false });

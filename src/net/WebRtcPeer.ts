@@ -11,7 +11,7 @@ export interface WebRtcPeerCallbacks {
  * Waits for non-trickle ICE gathering to complete (with a 2.5 s timeout safety valve)
  * so all ICE candidates are bundled inside a single SDP payload (fewer Vercel calls).
  */
-function waitForIceGatheringComplete(pc: RTCPeerConnection, timeoutMs = 2500): Promise<void> {
+function waitForIceGatheringComplete(pc: RTCPeerConnection, timeoutMs = 4500): Promise<void> {
   if (pc.iceGatheringState === 'complete') return Promise.resolve();
   return new Promise((resolve) => {
     let settled = false;
