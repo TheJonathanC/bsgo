@@ -3,15 +3,18 @@ import './ui/styles.css';
 import {
   ActiveGrenade,
   ActiveSmokeCloud,
-  BeanDummy,
+  DEFAULT_MAP_CONFIG,
+  HEALTH_PICKUP_AMOUNT,
   HitZone,
+  MapConfig,
+  PickupRuntimeState,
   SMOKE_DURATION_SEC,
   SMOKE_RADIUS,
   SeededRng,
   ShotEvent,
   TICK_DT,
   WEAPONS,
-  World,
+  applyAmmoPickupToWeapon,
   applyLoadoutToWeaponState,
   applyMeleeLunge,
   applyWeaponCameraPunch,
@@ -22,11 +25,9 @@ import {
   createDefaultTunables,
   createInitialPlayerState,
   createInitialWeaponState,
-  createRangeDummies,
-  createTacticalArenaMap,
-  createTacticalMapDummies,
-  createTestBoxMap,
+  createPickupRuntimeStates,
   createThrownGrenade,
+  createWorldFromConfig,
   findMeleeLungeTarget,
   getActiveAdsZoom,
   getCameraPose,
@@ -34,6 +35,7 @@ import {
   getLogicalSelectedWeapon,
   getWeaponMoveSpeedScale,
   interpolatePlayerState,
+  isPlayerWithinPickup,
   len2,
   markMeleeHitResolved,
   raycastWorld,
@@ -41,13 +43,17 @@ import {
   refillReserveAmmo,
   resolveHitscanShot,
   resolveMeleeAttack,
+  sanitizeMapConfig,
   stepGrenades,
+  stepPickupTimers,
   stepPlayer,
   stepRangeDummies,
   stepSmokeClouds,
   stepWeapon,
 } from '../sim';
+import { MatchPhase, MatchRules, MatchStateSnapshot, getDefaultMatchRules, isTeamMode } from '../host/modes';
 import { ReliableMessage } from '../net/protocol';
+import { LocalAccountProvider } from './account/AccountProvider';
 import { SoundEngine } from './audio/SoundEngine';
 import { InputManager } from './input/InputManager';
 import { NetClient } from './net/NetClient';
@@ -56,30 +62,49 @@ import { SceneRenderer } from './render/SceneRenderer';
 import { ViewmodelRenderer } from './render/ViewmodelRenderer';
 import { loadSettings, saveSettings } from './settings';
 import { DebugOverlay } from './ui/DebugOverlay';
-import { Hud, MapId } from './ui/Hud';
+import { Hud } from './ui/Hud';
+import { MenuHub } from './ui/MenuHub';
 import { SettingsModal } from './ui/SettingsModal';
 
 const MAX_TICKS_PER_FRAME = 4;
+
+function mapConfigKey(c: MapConfig): string {
+  return `${c.preset}|${c.seed}|${c.gridSize}|${c.spawnLayout}|${c.timeOfDay}|${c.pickupsEnabled ? 1 : 0}`;
+}
 
 function bootstrap(): void {
   const root = document.getElementById('app');
   if (!root) throw new Error('Missing #app root element');
 
   const settings = loadSettings();
+  const account = new LocalAccountProvider(settings.playerName, settings.loadout);
+  const profile = account.getProfile();
+  if (profile.displayName !== settings.playerName) {
+    settings.playerName = profile.displayName;
+    saveSettings(settings);
+  }
+
   const tunables = createDefaultTunables();
   const simRng = new SeededRng(0x5eed1337);
 
-  let currentMapId: MapId = 'tactical';
+  // Check optional URL ?seed=... parameter for instant shared seeded map preview
+  let currentMapConfig: MapConfig = { ...DEFAULT_MAP_CONFIG };
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const urlSeed = params.get('seed');
+    if (urlSeed) {
+      currentMapConfig = sanitizeMapConfig({ ...currentMapConfig, preset: 'seeded', seed: urlSeed });
+    }
+  } catch {
+    // ignore URL errors
+  }
+
+  let currentRules: MatchRules = getDefaultMatchRules('tdm');
   let currentSpawnSide: 'red' | 'blue' = 'red';
 
-  const buildMapBundle = (mapId: MapId): { world: World; dummies: BeanDummy[] } => {
-    if (mapId === 'tactical') {
-      return { world: createTacticalArenaMap(), dummies: createTacticalMapDummies() };
-    }
-    return { world: createTestBoxMap(), dummies: createRangeDummies() };
-  };
-
-  let { world, dummies } = buildMapBundle(currentMapId);
+  let { world, dummies } = createWorldFromConfig(currentMapConfig);
+  let activePickups: PickupRuntimeState[] = createPickupRuntimeStates(world.pickups);
+  let soloHp = 100;
 
   const getActiveSpawn = () => {
     const list = currentSpawnSide === 'blue' ? world.blueSpawns : world.redSpawns;
@@ -112,12 +137,15 @@ function bootstrap(): void {
   let simTick = 0;
   let accumulator = 0;
   let lastFrameMs = performance.now();
+  const startTimeMs = lastFrameMs;
 
   // Client visual + solo-sim active thrown grenades & smoke clouds
   const activeGrenades: ActiveGrenade[] = [];
   const activeSmokeClouds: ActiveSmokeCloud[] = [];
   let nextLocalGrenadeId = 1;
   let soloGrenadeRefillTimerSec = 0;
+  let lastMatchPhase: MatchPhase = 'playing';
+  let lastCountdownBeep = -1;
 
   // Continuous Source-style stair camera smoother + landing dip + run FOV kick + death fall anim
   let smoothCameraFeetY = currState.y;
@@ -146,6 +174,7 @@ function bootstrap(): void {
     prevState = fresh;
     currState = clonePlayerState(fresh);
     currWeapon = createInitialWeaponState(settings.loadout.primary, settings.loadout);
+    soloHp = 100;
     smoothCameraFeetY = currState.y;
     landDipY = 0;
     landDipVel = 0;
@@ -159,20 +188,62 @@ function bootstrap(): void {
     snapLocalTo(sp.x, sp.y, sp.z, sp.yaw);
   };
 
-  const switchMap = (mapId: MapId, notifyHost = true): void => {
-    if (mapId === currentMapId) return;
-    currentMapId = mapId;
-    const next = buildMapBundle(mapId);
+  const applyMapConfig = (nextRaw: MapConfig, notifyHost = false): void => {
+    const nextCfg = sanitizeMapConfig(nextRaw);
+    if (mapConfigKey(nextCfg) === mapConfigKey(currentMapConfig)) return;
+    currentMapConfig = nextCfg;
+    const next = createWorldFromConfig(nextCfg);
     world = next.world;
     dummies = next.dummies;
+    activePickups = createPickupRuntimeStates(world.pickups);
     activeGrenades.length = 0;
     activeSmokeClouds.length = 0;
     effects.clearDecals();
     renderer.loadWorld(world, dummies);
-    hud.setMapSelection(mapId);
+    hud.setMapSelection(nextCfg.preset);
     resetToSpawn();
     if (notifyHost && net.getMode() === 'host') {
-      net.onHostMapChanged(world, mapId);
+      net.onHostMapChanged(world, nextCfg.preset, nextCfg);
+    }
+  };
+
+  const handleMatchStateUpdate = (ms: MatchStateSnapshot): void => {
+    const prevPhase = lastMatchPhase;
+    lastMatchPhase = ms.phase;
+
+    if (ms.phase === 'countdown') {
+      const secInt = Math.max(1, Math.ceil(ms.countdownSec));
+      if (secInt !== lastCountdownBeep) {
+        lastCountdownBeep = secInt;
+        sound.playCountdownTick(false);
+      }
+    } else if (prevPhase === 'countdown' && ms.phase === 'playing') {
+      lastCountdownBeep = -1;
+      sound.playCountdownTick(true);
+    }
+
+    if (net.getMode() !== 'solo') {
+      if (ms.phase === 'lobby') {
+        if (document.pointerLockElement) document.exitPointerLock();
+        menuHub.setMode('lobby');
+      } else if (ms.phase === 'match_end') {
+        if (document.pointerLockElement) document.exitPointerLock();
+        if (prevPhase !== 'match_end') {
+          const myTeam = net.getLocalTeam();
+          const won =
+            ms.winnerTeam !== 'none'
+              ? ms.winnerTeam === myTeam
+              : ms.leaderName.toLowerCase() === settings.playerName.toLowerCase();
+          account.recordMatchResult(won);
+          menuHub.refreshProfile();
+        }
+        menuHub.setMode('match_end');
+      } else if (prevPhase === 'lobby' || prevPhase === 'match_end') {
+        // Match just started from lobby or rematch!
+        menuHub.setMode('hidden');
+        hud.setPaused(false);
+        input.requestPointerLock();
+      }
     }
   };
 
@@ -180,7 +251,6 @@ function bootstrap(): void {
     const localId = net.getLocalPlayerId();
 
     if (msg.type === 'shot') {
-      // Remote shooter VFX & spatialized sound (local shooter already played zero-latency VFX)
       if (msg.shooterId !== localId) {
         const dx = msg.ox - currState.x;
         const dy = msg.oy - (currState.y + 1.5);
@@ -199,11 +269,9 @@ function bootstrap(): void {
         remoteDirScratch.subVectors(hitPointScratch, remoteOriginScratch);
         if (remoteDirScratch.lengthSq() > 0.01) {
           remoteDirScratch.normalize();
-          // Offset slightly forward to the remote player's gun barrel tip
           remoteOriginScratch.addScaledVector(remoteDirScratch, 0.45);
         }
 
-        // Always show bright 3rd-person muzzle flash + bullet tracer for OTHER players' shots!
         effects.spawnRemoteMuzzleFlash(remoteOriginScratch, hitPointScratch);
         effects.spawnTracer(remoteOriginScratch, hitPointScratch, true);
 
@@ -245,7 +313,6 @@ function bootstrap(): void {
         const isCrit = isHs || Boolean(msg.backstab);
         hud.triggerDamageTaken(msg.ax, msg.az, msg.damage, isCrit);
         sound.playDamaged(isCrit);
-        // Visceral camera impact flinch + melee hitstun punch
         landDipVel -= isCrit ? 1.65 : msg.meleeKind ? 1.35 : 0.95;
         if (msg.meleeKind) {
           const yaw = input.getLiveYaw();
@@ -256,7 +323,6 @@ function bootstrap(): void {
         if (msg.killed) {
           sound.playDeath();
           deathAnimTime = 0;
-          // Roll camera away from the incoming shot side
           const yaw = input.getLiveYaw();
           const sideDot = (msg.ax - currState.x) * Math.cos(yaw) + (msg.az - currState.z) * -Math.sin(yaw);
           deathRollSign = sideDot >= 0 ? -1 : 1;
@@ -274,6 +340,39 @@ function bootstrap(): void {
       }
     } else if (msg.type === 'kill') {
       hud.pushKillFeed(msg.event);
+      if (msg.event.attackerId === localId && msg.event.victimId !== localId) {
+        account.recordKill({
+          weapon: msg.event.weapon,
+          headshot: msg.event.headshot,
+          melee: Boolean(msg.event.meleeKind) || msg.event.weapon === 'knife',
+          backstab: Boolean(msg.event.backstab),
+          grenade: msg.event.weapon === 'frag',
+        });
+      }
+      if (msg.event.victimId === localId) {
+        account.recordDeath();
+      }
+    } else if (msg.type === 'weapon_override') {
+      if (msg.playerId === localId) {
+        currWeapon = createInitialWeaponState(msg.weapon, currWeapon.loadout);
+        sound.playEquip(msg.weapon);
+      }
+    } else if (msg.type === 'pickup_sync') {
+      for (const item of msg.pickups) {
+        const p = activePickups.find((pk) => pk.id === item.id);
+        if (p) p.respawnTimerSec = item.respawnTimerSec;
+      }
+    } else if (msg.type === 'pickup_collected') {
+      const p = activePickups.find((pk) => pk.id === msg.pickupId);
+      if (p) p.respawnTimerSec = msg.respawnSec;
+      if (msg.playerId === localId) {
+        sound.playPickup(msg.kind);
+        hud.triggerPickupToast(msg.kind);
+        account.recordPickup();
+        if (msg.kind === 'ammo' && net.getMode() === 'client') {
+          applyAmmoPickupToWeapon(currWeapon);
+        }
+      }
     } else if (msg.type === 'grenade_spawn') {
       activeGrenades.push({
         id: msg.id,
@@ -331,10 +430,14 @@ function bootstrap(): void {
   const net = new NetClient(tunables, {
     onStatusChange: (status) => {
       hud.updateNetStatus(status);
+      menuHub.updateNetStatus(status);
       currentSpawnSide = status.team;
     },
-    onMapChange: (mapId) => {
-      switchMap(mapId, false);
+    onMapChange: (mapId, mapCfg) => {
+      applyMapConfig(mapCfg ?? { ...currentMapConfig, preset: mapId }, false);
+    },
+    onMatchStateChange: (ms) => {
+      handleMatchStateUpdate(ms);
     },
     onReliableEvent: handleReliableNetEvent,
     onLocalRespawn: (x, y, z, yaw) => {
@@ -348,9 +451,20 @@ function bootstrap(): void {
     onPointerLockChange: (locked) => {
       if (locked) {
         if (settingsModal.isVisible()) settingsModal.hide();
+        menuHub.setMode('hidden');
         hud.setPaused(false);
       } else {
-        hud.setPaused(!settingsModal.isVisible());
+        hud.setPaused(true);
+        if (!settingsModal.isVisible()) {
+          const ms = net.getMatchState();
+          if (net.getMode() !== 'solo' && ms.phase === 'lobby') {
+            menuHub.setMode('lobby');
+          } else if (net.getMode() !== 'solo' && ms.phase === 'match_end') {
+            menuHub.setMode('match_end');
+          } else if (menuHub.getVisibleMode() === 'hidden') {
+            menuHub.setMode('pause');
+          }
+        }
       }
     },
     onToggleDebug: () => {
@@ -369,6 +483,8 @@ function bootstrap(): void {
 
   input.setOrientation(currState.yaw, 0);
 
+  let modeBeforeSettings: 'hidden' | 'main' | 'lobby' | 'pause' | 'match_end' = 'main';
+
   const settingsModal = new SettingsModal(root, settings, {
     onUpdate: (updated) => {
       saveSettings(updated);
@@ -376,53 +492,155 @@ function bootstrap(): void {
       renderer.applySettings(updated);
       sound.setVolume(updated.masterVolume);
       hud.applySettings(updated);
+      menuHub.updateSettings(updated);
     },
     onBeginKeyCapture: (cb) => input.beginKeyCapture(cb),
     onCancelKeyCapture: () => input.cancelKeyCapture(),
     onClose: () => {
+      menuHub.setMode(modeBeforeSettings);
       hud.setPaused(!input.isPointerLocked());
     },
   });
 
-  const hud = new Hud(root, settings, currentMapId, {
+  const hud = new Hud(root, settings, currentMapConfig.preset, {
     onPlay: () => {
+      menuHub.setMode('hidden');
       input.requestFullscreenAndPlay();
     },
     onOpenSettings: () => {
+      modeBeforeSettings = menuHub.getVisibleMode();
+      menuHub.setMode('hidden');
       settingsModal.show();
     },
     onSelectMap: (mapId) => {
-      switchMap(mapId, true);
+      applyMapConfig({ ...currentMapConfig, preset: mapId }, true);
     },
     onChangePlayerName: (name) => {
       settings.playerName = name;
       saveSettings(settings);
+      account.updateIdentity(name);
+      menuHub.refreshProfile();
     },
     onChangeLoadout: (loadout) => {
       settings.loadout = { ...loadout };
       saveSettings(settings);
+      account.updateFavoriteLoadout(loadout);
       currWeapon = applyLoadoutToWeaponState(currWeapon, settings.loadout);
       input.updateSettings(settings);
       net.setLocalLoadout(settings.loadout);
     },
     onHostRoom: () => {
       void net
-        .startHosting(world, currentMapId, settings.playerName, currentSpawnSide, settings.loadout)
+        .startHosting(
+          world,
+          currentMapConfig.preset,
+          settings.playerName,
+          currentSpawnSide,
+          settings.loadout,
+          currentMapConfig,
+          currentRules,
+          'lobby',
+        )
+        .then(() => menuHub.setMode('lobby'))
         .catch(() => {});
     },
     onJoinRoom: (code) => {
       void net.joinRoom(code, settings.playerName, settings.loadout).catch(() => {});
     },
     onLeaveRoom: () => {
-      void net.leaveSession();
+      void net.leaveSession().then(() => {
+        menuHub.setMode('main');
+      });
     },
     onSwapTeam: () => {
       net.requestSwapTeam();
     },
   });
 
+  const menuHub = new MenuHub(root, settings, account, currentMapConfig, currentRules, net.getStatus(), {
+    onPlaySolo: (mapCfg, rules) => {
+      currentRules = { ...rules };
+      applyMapConfig(mapCfg, false);
+      menuHub.setMode('hidden');
+      input.requestFullscreenAndPlay();
+    },
+    onHostRoom: (mapCfg, rules) => {
+      currentRules = { ...rules };
+      applyMapConfig(mapCfg, false);
+      void net
+        .startHosting(
+          world,
+          currentMapConfig.preset,
+          settings.playerName,
+          currentSpawnSide,
+          settings.loadout,
+          currentMapConfig,
+          currentRules,
+          'lobby',
+        )
+        .then(() => {
+          menuHub.setMode('lobby');
+        })
+        .catch(() => {});
+    },
+    onJoinRoom: (code) => {
+      void net.joinRoom(code, settings.playerName, settings.loadout).catch(() => {});
+    },
+    onLeaveRoom: () => {
+      void net.leaveSession().then(() => {
+        menuHub.setMode('main');
+      });
+    },
+    onSwapTeam: () => {
+      net.requestSwapTeam();
+    },
+    onStartMatch: () => {
+      net.startHostMatch();
+      menuHub.setMode('hidden');
+      input.requestFullscreenAndPlay();
+    },
+    onReturnToLobby: () => {
+      if (document.pointerLockElement) document.exitPointerLock();
+      net.returnHostToLobby();
+      menuHub.setMode('lobby');
+    },
+    onHostConfigChange: (mapCfg, rules) => {
+      currentRules = { ...rules };
+      const mapChanged = mapConfigKey(mapCfg) !== mapConfigKey(currentMapConfig);
+      if (mapChanged) {
+        applyMapConfig(mapCfg, true);
+      }
+      net.configureHostMatch(rules, currentMapConfig);
+    },
+    onPreviewMapChange: (mapCfg) => {
+      applyMapConfig(mapCfg, false);
+    },
+    onChangeLoadout: (loadout) => {
+      settings.loadout = { ...loadout };
+      saveSettings(settings);
+      account.updateFavoriteLoadout(loadout);
+      currWeapon = applyLoadoutToWeaponState(currWeapon, settings.loadout);
+      input.updateSettings(settings);
+      net.setLocalLoadout(settings.loadout);
+    },
+    onProfileUpdated: (displayName) => {
+      settings.playerName = displayName;
+      saveSettings(settings);
+      hud.applySettings(settings);
+    },
+    onOpenSettings: () => {
+      modeBeforeSettings = menuHub.getVisibleMode();
+      menuHub.setMode('hidden');
+      settingsModal.show();
+    },
+    onResumeMatch: () => {
+      menuHub.setMode('hidden');
+      input.requestFullscreenAndPlay();
+    },
+  });
+
   renderer.getCanvas().addEventListener('mousedown', () => {
-    if (!input.isPointerLocked() && !settingsModal.isVisible()) {
+    if (!input.isPointerLocked() && !settingsModal.isVisible() && !menuHub.isBlockingInput()) {
       input.requestPointerLock();
     }
   });
@@ -513,10 +731,12 @@ function bootstrap(): void {
     const rawFrameMs = nowMs - lastFrameMs;
     lastFrameMs = nowMs;
     const frameSec = Math.min(rawFrameMs / 1000, 0.1);
+    const elapsedSec = (nowMs - startTimeMs) / 1000;
     accumulator += frameSec;
 
     const netMode = net.getMode();
-    const useDummies = netMode === 'solo' || (netMode === 'host' && net.getPeerCount() === 0);
+    const ms = net.getMatchState();
+    const useDummies = netMode === 'solo' || (netMode === 'host' && net.getPeerCount() === 0 && ms.phase === 'playing');
     renderer.setDummiesVisible(useDummies);
 
     let ticksThisFrame = 0;
@@ -528,7 +748,6 @@ function bootstrap(): void {
       const { input: tickInput, weaponCmd } = input.sampleTickInput(simTick);
 
       if (netMode === 'host') {
-        // Host runs authoritative sim for itself + all peers using full WeaponTickEvents
         const hostStep = net.stepHostTick(tickInput, weaponCmd);
         if (hostStep) {
           currState = hostStep.hostState;
@@ -543,7 +762,6 @@ function bootstrap(): void {
           if (wEvents.meleeChargeReady) sound.playMeleeChargeReady();
 
           if (wEvents.shot) {
-            // Exact spray pattern + recoil + movement/jump inaccuracy from HostServer!
             spawnLocalFireVfx(wEvents.shot, useDummies);
           }
 
@@ -588,46 +806,53 @@ function bootstrap(): void {
           }
         }
       } else {
-        // Solo sandbox OR Multiplayer Client (zero-latency client-side prediction + host reconciliation!)
+        const freezeClient =
+          netMode === 'client' && (ms.phase === 'countdown' || ms.phase === 'lobby' || ms.phase === 'match_end');
+        const effectiveInput = freezeClient
+          ? { ...tickInput, moveForward: 0 as const, moveRight: 0 as const, buttons: 0 }
+          : tickInput;
+        const effectiveCmd = freezeClient ? {} : weaponCmd;
+
         const aliveLocal = netMode === 'solo' || net.isLocalAlive();
         const moveScale = getWeaponMoveSpeedScale(currWeapon);
 
-        if (aliveLocal) {
-          currState = stepPlayer(prevState, tickInput, world, tunables, moveScale);
+        if (aliveLocal && !menuHub.isMenuOrbitActive()) {
+          currState = stepPlayer(prevState, effectiveInput, world, tunables, moveScale);
         }
 
         if (useDummies) {
           stepRangeDummies(dummies);
         }
 
-        const wRes = aliveLocal
-          ? stepWeapon(
-              currWeapon,
-              tickInput,
-              weaponCmd,
-              currState.vx,
-              currState.vz,
-              currState.grounded,
-              tunables,
-              simRng,
-            )
-          : {
-              state: currWeapon,
-              events: {
-                shot: null,
-                meleeStarted: null,
-                melee: null,
-                meleeChargeReady: false,
-                grenadeThrown: null,
-                reloadStarted: false,
-                reloadEmpty: false,
-                reloadCue: null,
-                reloadFinished: false,
-                dryFire: false,
-                equipped: null,
-                inspectStarted: false,
-              },
-            };
+        const wRes =
+          aliveLocal && !menuHub.isMenuOrbitActive()
+            ? stepWeapon(
+                currWeapon,
+                effectiveInput,
+                effectiveCmd,
+                currState.vx,
+                currState.vz,
+                currState.grounded,
+                tunables,
+                simRng,
+              )
+            : {
+                state: currWeapon,
+                events: {
+                  shot: null,
+                  meleeStarted: null,
+                  melee: null,
+                  meleeChargeReady: false,
+                  grenadeThrown: null,
+                  reloadStarted: false,
+                  reloadEmpty: false,
+                  reloadCue: null,
+                  reloadFinished: false,
+                  dryFire: false,
+                  equipped: null,
+                  inspectStarted: false,
+                },
+              };
 
         currWeapon = wRes.state;
         const wEvents = wRes.events;
@@ -656,7 +881,7 @@ function bootstrap(): void {
 
         if (netMode === 'client') {
           currState = net.sendClientInputAndReconcile(
-            tickInput,
+            effectiveInput,
             getLogicalSelectedWeapon(currWeapon),
             moveScale,
             currState,
@@ -667,6 +892,8 @@ function bootstrap(): void {
         const activeSpec = WEAPONS[currWeapon.active];
         const activeSlot = currWeapon.slots[currWeapon.active];
         if (
+          netMode === 'solo' &&
+          !currentMapConfig.pickupsEnabled &&
           !activeSpec.isMeleeOnly &&
           !activeSpec.isGrenade &&
           activeSlot.reserveAmmo < activeSpec.magSize &&
@@ -748,12 +975,34 @@ function bootstrap(): void {
         if (wEvents.shot) {
           spawnLocalFireVfx(wEvents.shot, useDummies);
         }
+
+        // Step local pickup pads in Solo mode (and visual cooldown decay on Client)
+        if (activePickups.length > 0) {
+          stepPickupTimers(activePickups, TICK_DT);
+          if (netMode === 'solo' && !menuHub.isMenuOrbitActive()) {
+            for (const pk of activePickups) {
+              if (!isPlayerWithinPickup(currState.x, currState.y, currState.z, pk)) continue;
+              let consumed = false;
+              if (pk.kind === 'health' && soloHp < 100) {
+                soloHp = Math.min(100, soloHp + HEALTH_PICKUP_AMOUNT);
+                consumed = true;
+              } else if (pk.kind === 'ammo') {
+                consumed = applyAmmoPickupToWeapon(currWeapon);
+              }
+              if (consumed) {
+                pk.respawnTimerSec = pk.maxRespawnSec;
+                sound.playPickup(pk.kind);
+                hud.triggerPickupToast(pk.kind);
+                account.recordPickup();
+              }
+            }
+          }
+        }
       }
 
-      // Step active grenades & smoke clouds (authoritative in solo, visual interpolation in multiplayer)
+      // Step active grenades & smoke clouds
       if (activeGrenades.length > 0) {
         if (netMode !== 'solo') {
-          // Keep visual grenades alive until authoritative 'grenade_detonate' arrives from host
           for (const g of activeGrenades) {
             if (g.fuseSec < 0.08) g.fuseSec = 0.08;
           }
@@ -774,6 +1023,11 @@ function bootstrap(): void {
                 const shake = clamp(1 - dist / 14, 0, 1);
                 applyWeaponCameraPunch(currWeapon, -shake * 9, (Math.random() - 0.5) * shake * 10);
                 landDipVel -= shake * 1.1;
+              }
+              const selfDmg = computeFragSplashDamage(det.x, det.y, det.z, currState.x, currState.y, currState.z, world);
+              if (selfDmg > 0) {
+                soloHp = Math.max(15, soloHp - Math.round(selfDmg * 0.4));
+                hud.triggerDamageTaken(det.x, det.z, Math.round(selfDmg * 0.4), false);
               }
               let hitAnyDummy = false;
               let killedAnyDummy = false;
@@ -843,15 +1097,17 @@ function bootstrap(): void {
       }
 
       // Movement audio & landing camera dip
-      if (currState.jumpedThisTick) {
-        sound.playJump();
-        smoothCameraFeetY = currState.y;
+      if (!menuHub.isMenuOrbitActive()) {
+        if (currState.jumpedThisTick) {
+          sound.playJump();
+          smoothCameraFeetY = currState.y;
+        }
+        if (currState.landedThisTick) {
+          sound.playLand(currState.groundSurface, currState.landImpactSpeed);
+          landDipVel -= Math.min(1.5, currState.landImpactSpeed * 0.22);
+        }
+        if (currState.footstepThisTick) sound.playFootstep(currState.groundSurface);
       }
-      if (currState.landedThisTick) {
-        sound.playLand(currState.groundSurface, currState.landImpactSpeed);
-        landDipVel -= Math.min(1.5, currState.landImpactSpeed * 0.22);
-      }
-      if (currState.footstepThisTick) sound.playFootstep(currState.groundSurface);
 
       accumulator -= TICK_DT;
       ticksThisFrame++;
@@ -861,7 +1117,6 @@ function bootstrap(): void {
       accumulator = 0;
     }
 
-    // Critically damped landing camera dip spring
     const dipOmega = 32;
     const dipAccel = -dipOmega * dipOmega * landDipY - 2 * dipOmega * landDipVel;
     landDipVel += dipAccel * frameSec;
@@ -870,7 +1125,6 @@ function bootstrap(): void {
     const alpha = accumulator / TICK_DT;
     const interpState = interpolatePlayerState(prevState, currState, alpha);
 
-    // Smooth stair camera + client reconciliation blend
     const recon = net.getReconcileOffset();
     if (currState.grounded) {
       const diff = interpState.y - smoothCameraFeetY;
@@ -902,17 +1156,15 @@ function bootstrap(): void {
     if (!isAliveNow) {
       deathAnimTime += frameSec;
       const t = clamp(deathAnimTime / 0.44, 0, 1);
-      // Smooth cubic fall to floor with subtle settle bounce
       const fallFrac = 1 - (1 - t) ** 3;
       const bounce = t > 0.72 ? Math.sin(((t - 0.72) / 0.28) * Math.PI) * 0.05 : 0;
       pose.y = Math.max(currState.y + 0.22, pose.y - fallFrac * 1.3 + bounce);
-      pose.roll += deathRollSign * fallFrac * 0.58; // ~33 deg floor roll
+      pose.roll += deathRollSign * fallFrac * 0.58;
       pose.pitch = clamp(pose.pitch + fallFrac * 0.18, -1.2, 0.95);
     } else {
       deathAnimTime = 0;
     }
 
-    // Wider dynamic run-speed FOV kick (+4.5° at run speed, up to +6.2° knife-sprint!)
     const hSpeed = len2(currState.vx, currState.vz);
     const speedRatio = Math.max(
       0,
@@ -921,17 +1173,27 @@ function bootstrap(): void {
     const targetSpeedFov = isAliveNow && currWeapon.adsFraction < 0.1 ? Math.min(6.2, speedRatio * 4.5) : 0;
     smoothSpeedFov += (targetSpeedFov - smoothSpeedFov) * (1 - Math.exp(-frameSec * 12));
 
-    const targetZoom = getActiveAdsZoom(currWeapon);
-    const zoom = isAliveNow ? 1 + (targetZoom - 1) * currWeapon.adsFraction : 1.0;
-    renderer.setZoomAndSpeedFov(zoom, smoothSpeedFov);
+    const menuOrbit = menuHub.isMenuOrbitActive();
+    const targetZoom = menuOrbit ? 1.0 : getActiveAdsZoom(currWeapon);
+    const zoom = isAliveNow && !menuOrbit ? 1 + (targetZoom - 1) * currWeapon.adsFraction : 1.0;
+    renderer.setZoomAndSpeedFov(zoom, menuOrbit ? 0 : smoothSpeedFov);
 
-    // Sync practice dummies, remote multiplayer beans, & tactical grenades/smokes
+    // Sync dummies, remote players, projectiles, glowing pickups & KOTH hill beacon
     if (useDummies) {
       renderer.syncDummies(dummies);
     }
     const remotePlayers = net.updateVisualsAndGetRemotePlayers(frameSec, nowMs);
-    renderer.syncRemotePlayers(remotePlayers, net.getLocalTeam(), pose, world);
+    renderer.syncRemotePlayers(remotePlayers, net.getLocalTeam(), pose, world, !isTeamMode(ms.mode));
     renderer.syncProjectiles(activeGrenades, activeSmokeClouds);
+
+    const pickupsToRender = netMode === 'host' ? net.getHostPickups() : activePickups;
+    renderer.syncPickups(pickupsToRender, elapsedSec);
+
+    const activeHill =
+      netMode !== 'solo' && ms.mode === 'koth' && world.hillZones.length > 0
+        ? world.hillZones[ms.activeHillIndex % world.hillZones.length] ?? null
+        : null;
+    renderer.syncHillZone(activeHill, ms.hillOwner, ms.hillContested, elapsedSec);
 
     effects.update(frameSec);
 
@@ -940,26 +1202,28 @@ function bootstrap(): void {
     const strafeRightVel = currState.vx * rightX + currState.vz * rightZ;
     viewmodel.update(frameSec, currWeapon, hSpeed, currState.grounded, strafeRightVel);
 
-    // Pass 1: World + beans + VFX
-    const renderStats = renderer.render(pose);
-    // Pass 2: Depth-cleared FOV 54° procedural weapon/knife viewmodel (hide while dead)
-    if (isAliveNow) {
+    // Pass 1: Orbiting 3D menu backdrop OR First-Person World
+    const renderStats = menuOrbit ? renderer.renderMenuOrbit(elapsedSec) : renderer.render(pose);
+    // Pass 2: First-person procedural weapon/knife viewmodel
+    if (isAliveNow && !menuOrbit) {
       viewmodel.render(renderer.renderer);
     }
 
+    const displayHp = netMode === 'solo' ? soloHp : net.getLocalHp();
     hud.update(currState, currWeapon, tunables);
-    hud.updateCombatFx(frameSec, currState.x, currState.z, liveYaw, net.getLocalHp(), isAliveNow);
+    hud.updateCombatFx(frameSec, currState.x, currState.z, liveYaw, displayHp, isAliveNow);
     hud.updateHealthAndNet(
-      net.getLocalHp(),
+      displayHp,
       isAliveNow,
       net.getLocalTeam(),
       netMode !== 'solo',
       net.getPingMs(),
       netMode === 'client',
     );
+    hud.updateMatchState(ms, world);
 
     let aimDistance: number | null = null;
-    if (debugOverlay.isVisible()) {
+    if (debugOverlay.isVisible() && !menuOrbit) {
       const cosP = Math.cos(pose.pitch);
       const dirX = -Math.sin(pose.yaw) * cosP;
       const dirY = Math.sin(pose.pitch);

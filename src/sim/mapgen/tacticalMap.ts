@@ -1,6 +1,7 @@
 import { degToRad } from '../math';
 import { BeanDummy } from '../hitscan';
 import { SpawnPoint, SurfaceType, World, WorldBuilder } from '../world';
+import { TimeOfDayId } from './types';
 
 /**
  * Helper to construct a clean, smooth staircase along +/-Z or +/-X with 0.20 m risers.
@@ -51,7 +52,10 @@ function addStaircase(
  *
  * Clean greybox architecture with distinct zone palettes so callouts and sightlines read immediately.
  */
-export function createTacticalArenaMap(): World {
+export function createTacticalArenaMap(
+  timeOfDay: TimeOfDayId = 'noon',
+  pickupsEnabled = true,
+): World {
   const b = new WorldBuilder();
 
   // Zone palettes
@@ -293,6 +297,27 @@ export function createTacticalArenaMap(): World {
   // =========================================================================
   // 6. TEAM SPAWN POINTS (5 Blue North + 5 Red South — zero spawn-to-spawn LOS)
   // =========================================================================
+  // 6. PICKUPS, KOTH HILLS, FFA & 1v1 DUEL SPAWNS
+  // =========================================================================
+  if (pickupsEnabled) {
+    // Health pads (+35 HP) in contested connectors & mid
+    b.addPickup('health', -16, 0, 0);
+    b.addPickup('health', 16, 0, 0);
+    b.addPickup('health', -44, 0, -24);
+    b.addPickup('health', 44, 0, 24);
+    // Ammo pads (+2 mags + grenade) in flanking power positions
+    b.addPickup('ammo', -42, 0, 24);
+    b.addPickup('ammo', 42, 0, -24);
+    b.addPickup('ammo', 0, 0, 24);
+    b.addPickup('ammo', 0, 0, -24);
+  }
+
+  // KOTH rotating hills (4 distinct tactical zones)
+  b.addHillZone('MID PLAZA', 0, 0, 0, 7.0);
+  b.addHillZone('A SITE INDUSTRIAL', -46, 0, 0, 7.2);
+  b.addHillZone('B SITE RUINS', 46, 0, 0, 7.2);
+  b.addHillZone('MID BRIDGE', 0, 0, -16, 6.8);
+
   const blueSpawns: SpawnPoint[] = [
     { x: 0, y: 0, z: -47, yaw: Math.PI },
     { x: -7, y: 0, z: -48, yaw: Math.PI },
@@ -309,8 +334,32 @@ export function createTacticalArenaMap(): World {
     { x: 13, y: 0, z: 46, yaw: 0 },
   ];
 
+  const ffaSpawns: SpawnPoint[] = [
+    { x: 0, y: 0, z: 46, yaw: 0 },
+    { x: 0, y: 0, z: -46, yaw: Math.PI },
+    { x: -56, y: 0, z: 28, yaw: 0 },
+    { x: -56, y: 0, z: -28, yaw: Math.PI },
+    { x: 56, y: 0, z: 28, yaw: 0 },
+    { x: 56, y: 0, z: -28, yaw: Math.PI },
+    { x: -34, y: 0, z: 0, yaw: -Math.PI * 0.5 },
+    { x: 34, y: 0, z: 0, yaw: Math.PI * 0.5 },
+    { x: -16, y: 0, z: 26, yaw: 0 },
+    { x: 16, y: 0, z: -26, yaw: Math.PI },
+  ];
+
+  // Clean mirrored Mid Arena duel spawns facing each other with cover between
+  const duelSpawns: [SpawnPoint, SpawnPoint] = [
+    { x: 0, y: 0, z: 22, yaw: 0 },
+    { x: 0, y: 0, z: -22, yaw: Math.PI },
+  ];
+
   // Default spawn: Red Spawn South facing North (-Z) into Mid & Sites
-  return b.build('Tactical Arena · 3-Lane (140×110m)', redSpawns[0]!, blueSpawns, redSpawns);
+  return b.build('Tactical Arena · 3-Lane (140×110m)', redSpawns[0]!, blueSpawns, redSpawns, {
+    ffaSpawns,
+    duelSpawns,
+    timeOfDay,
+    bounds: { minX: -70, maxX: 70, minZ: -55, maxZ: 55 },
+  });
 }
 
 /**

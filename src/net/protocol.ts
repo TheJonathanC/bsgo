@@ -1,9 +1,21 @@
-import { ALL_WEAPON_IDS, GrenadeWeaponId, HitZone, MeleeKind, PlayerLoadout, SurfaceType, WeaponId } from '../sim';
+import {
+  ALL_WEAPON_IDS,
+  GrenadeWeaponId,
+  HitZone,
+  MapConfig,
+  MapPresetId,
+  MeleeKind,
+  PickupKind,
+  PlayerLoadout,
+  SurfaceType,
+  WeaponId,
+} from '../sim';
+import { MatchStateSnapshot } from '../host/modes';
 
-export const NET_PROTOCOL_VERSION = 2;
+export const NET_PROTOCOL_VERSION = 3;
 
 export type TeamId = 'red' | 'blue';
-export type NetMapId = 'tactical' | 'gym';
+export type NetMapId = MapPresetId;
 
 export const WEAPON_CODE_COUNT = ALL_WEAPON_IDS.length;
 
@@ -56,6 +68,7 @@ export interface RosterEntry {
   team: TeamId;
   kills: number;
   deaths: number;
+  score: number;
   pingMs: number;
   isHost: boolean;
 }
@@ -91,6 +104,8 @@ export type ReliableMessage =
       playerId: number;
       team: TeamId;
       mapId: NetMapId;
+      mapConfig?: MapConfig;
+      matchState?: MatchStateSnapshot;
       roomCode: string;
       spawnX: number;
       spawnY: number;
@@ -103,8 +118,28 @@ export type ReliableMessage =
       roster: RosterEntry[];
     }
   | {
+      type: 'match_state';
+      state: MatchStateSnapshot;
+    }
+  | {
       type: 'set_loadout';
       loadout: PlayerLoadout;
+    }
+  | {
+      type: 'weapon_override';
+      playerId: number;
+      weapon: WeaponId;
+    }
+  | {
+      type: 'pickup_sync';
+      pickups: Array<{ id: number; respawnTimerSec: number }>;
+    }
+  | {
+      type: 'pickup_collected';
+      pickupId: number;
+      kind: PickupKind;
+      playerId: number;
+      respawnSec: number;
     }
   | {
       type: 'shot';
@@ -203,6 +238,7 @@ export type ReliableMessage =
   | {
       type: 'map_change';
       mapId: NetMapId;
+      mapConfig?: MapConfig;
     }
   | {
       type: 'host_closing';

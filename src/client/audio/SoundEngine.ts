@@ -283,6 +283,19 @@ export class SoundEngine {
     this.playBuffer(this.meleeChargeReadyBuf, 0.44, 0.99, 1.02);
   }
 
+  playPickup(kind: 'health' | 'ammo'): void {
+    if (kind === 'health') {
+      this.playBuffer(this.killConfirmBuf, 0.52, 1.18, 1.24);
+    } else {
+      this.playBuffer(this.magInRifle, 0.72, 1.06, 1.12);
+      this.playBuffer(this.meleeChargeReadyBuf, 0.35, 1.04, 1.08, 0.05);
+    }
+  }
+
+  playCountdownTick(go: boolean): void {
+    this.playBuffer(this.meleeChargeReadyBuf, go ? 0.65 : 0.42, go ? 1.42 : 0.95, go ? 1.46 : 0.98);
+  }
+
   playFootstep(surface: SurfaceType): void {
     const bank = this.footsteps[surface];
     if (bank.length === 0) return;

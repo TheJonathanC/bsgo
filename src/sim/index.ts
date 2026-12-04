@@ -8,4 +8,8 @@ export * from './movement';
 export * from './weapons';
 export * from './hitscan';
 export * from './projectiles';
+export * from './pickups';
+export * from './mapgen/types';
+export * from './mapgen/setPieces';
 export * from './mapgen/tacticalMap';
+export * from './mapgen/seededMap';

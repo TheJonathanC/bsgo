@@ -29,7 +29,7 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const hostName = sanitizeName(body.hostName);
-    const mapId = body.mapId === 'gym' ? 'gym' : 'tactical';
+    const mapId = body.mapId === 'gym' ? 'gym' : body.mapId === 'seeded' ? 'seeded' : 'tactical';
     const maxPlayers = Math.min(10, Math.max(2, Number(body.maxPlayers) || 10));
 
     // Generate unique 6-char room code
@@ -98,7 +98,7 @@ export async function PUT(request: Request): Promise<Response> {
     }
 
     if (typeof body.locked === 'boolean') room.locked = body.locked;
-    if (body.mapId === 'tactical' || body.mapId === 'gym') room.mapId = body.mapId;
+    if (body.mapId === 'tactical' || body.mapId === 'seeded' || body.mapId === 'gym') room.mapId = body.mapId;
     room.updatedAt = Date.now();
 
     await kvSetEx(`room:${code}`, ROOM_TTL_SEC, JSON.stringify(room));

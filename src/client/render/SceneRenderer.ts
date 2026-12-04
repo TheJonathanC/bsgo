@@ -7,7 +7,10 @@ import {
   BeanDummy,
   CameraPose,
   Collider,
+  HillZone,
+  PickupRuntimeState,
   SurfaceType,
+  TimeOfDayId,
   WeaponId,
   World,
   degToRad,
@@ -223,8 +226,87 @@ function createSprayBoardTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createSkyDome(): THREE.Mesh {
-  const geo = new THREE.SphereGeometry(260, 32, 20);
+interface TimeOfDayPreset {
+  topColor: number;
+  horizonColor: number;
+  bottomColor: number;
+  sunTint: number;
+  sunPos: [number, number, number];
+  sunColor: number;
+  sunIntensity: number;
+  hemiSky: number;
+  hemiGround: number;
+  hemiIntensity: number;
+  fogColor: number;
+  fogDensity: number;
+  exposure: number;
+}
+
+const TIME_OF_DAY_PRESETS: Record<TimeOfDayId, TimeOfDayPreset> = {
+  noon: {
+    topColor: 0x3b6ea5,
+    horizonColor: 0xcbdcf0,
+    bottomColor: 0x6e7b8b,
+    sunTint: 0xfff0d1,
+    sunPos: [52, 86, 56],
+    sunColor: 0xfff6e5,
+    sunIntensity: 1.55,
+    hemiSky: 0xe4f0ff,
+    hemiGround: 0x707b8a,
+    hemiIntensity: 1.05,
+    fogColor: 0xc4d5e8,
+    fogDensity: 0.0026,
+    exposure: 1.05,
+  },
+  golden: {
+    topColor: 0x2a3b64,
+    horizonColor: 0xe89960,
+    bottomColor: 0x4b3f49,
+    sunTint: 0xffb366,
+    sunPos: [-84, 34, -52],
+    sunColor: 0xffba75,
+    sunIntensity: 1.75,
+    hemiSky: 0xffd5a6,
+    hemiGround: 0x4b4a62,
+    hemiIntensity: 0.92,
+    fogColor: 0xd99b6c,
+    fogDensity: 0.0034,
+    exposure: 1.08,
+  },
+  overcast: {
+    topColor: 0x5c6d7e,
+    horizonColor: 0xa4b3c0,
+    bottomColor: 0x59626c,
+    sunTint: 0xd9e4ee,
+    sunPos: [25, 74, 38],
+    sunColor: 0xdce6f0,
+    sunIntensity: 0.95,
+    hemiSky: 0xc9d7e3,
+    hemiGround: 0x616972,
+    hemiIntensity: 1.25,
+    fogColor: 0x9eacb8,
+    fogDensity: 0.0044,
+    exposure: 1.0,
+  },
+  night: {
+    topColor: 0x070d19,
+    horizonColor: 0x16243d,
+    bottomColor: 0x090f18,
+    sunTint: 0x9ec5ff,
+    sunPos: [-48, 66, 52],
+    sunColor: 0x9cc0ff,
+    sunIntensity: 0.95,
+    hemiSky: 0x38527a,
+    hemiGround: 0x151c27,
+    hemiIntensity: 0.72,
+    fogColor: 0x111c30,
+    fogDensity: 0.0046,
+    exposure: 1.12,
+  },
+};
+
+function createSkyDome(): { mesh: THREE.Mesh; mat: THREE.ShaderMaterial } {
+  const geo = new THREE.SphereGeometry(290, 32, 20);
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -232,6 +314,7 @@ function createSkyDome(): THREE.Mesh {
       topColor: { value: new THREE.Color(0x3b6ea5) },
       horizonColor: { value: new THREE.Color(0xcbdcf0) },
       bottomColor: { value: new THREE.Color(0x6e7b8b) },
+      sunTint: { value: new THREE.Color(0xfff0d1) },
       sunDir: { value: new THREE.Vector3(0.45, 0.72, 0.52).normalize() },
     },
     vertexShader: `
@@ -246,6 +329,7 @@ function createSkyDome(): THREE.Mesh {
       uniform vec3 topColor;
       uniform vec3 horizonColor;
       uniform vec3 bottomColor;
+      uniform vec3 sunTint;
       uniform vec3 sunDir;
       varying vec3 vWorldDir;
       void main() {
@@ -255,15 +339,15 @@ function createSkyDome(): THREE.Mesh {
           ? mix(horizonColor, topColor, pow(clamp(h, 0.0, 1.0), 0.55))
           : mix(horizonColor, bottomColor, clamp(-h * 3.0, 0.0, 1.0));
         float sunAmt = max(dot(d, sunDir), 0.0);
-        col += vec3(1.0, 0.94, 0.82) * pow(sunAmt, 160.0) * 1.1;
-        col += vec3(1.0, 0.92, 0.80) * pow(sunAmt, 14.0) * 0.14;
+        col += sunTint * pow(sunAmt, 160.0) * 1.1;
+        col += sunTint * pow(sunAmt, 14.0) * 0.16;
         gl_FragColor = vec4(col, 1.0);
       }
     `,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
-  return mesh;
+  return { mesh, mat };
 }
 
 function applyBoxWorldUvs(geo: THREE.BoxGeometry, sx: number, sy: number, sz: number): void {
@@ -284,6 +368,31 @@ function applyBoxWorldUvs(geo: THREE.BoxGeometry, sx: number, sy: number, sz: nu
     }
   }
   uv.needsUpdate = true;
+}
+
+/**
+ * Bakes subtle vertical contact ambient occlusion into vertex colors so walls, crates,
+ * and stairs ground crisply into floors with zero extra draw calls.
+ */
+function applyVertexContactAo(geo: THREE.BufferGeometry, minY: number, maxY: number, isFloor: boolean): void {
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const count = pos.count;
+  const colors = new Float32Array(count * 3);
+  const span = Math.max(0.25, maxY - minY);
+  for (let i = 0; i < count; i++) {
+    const wy = pos.getY(i);
+    let shade = 1.0;
+    if (!isFloor) {
+      const hFrac = Math.max(0, Math.min(1, (wy - minY) / span));
+      // Subtle contact darkening near ground/base (0.80 -> 1.02 at top edge)
+      const groundPenalty = wy < 0.25 ? 0.8 : 0.87;
+      shade = groundPenalty + (1.02 - groundPenalty) * Math.pow(hFrac, 0.7);
+    }
+    colors[i * 3] = shade;
+    colors[i * 3 + 1] = shade;
+    colors[i * 3 + 2] = shade;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 }
 
 function drawDummyHpBadge(ctx: CanvasRenderingContext2D, _label: string, hp: number, maxHp: number): void {
@@ -610,18 +719,32 @@ function createRemotePlayerVisual(p: InterpolatedRemotePlayer): RemotePlayerVisu
   };
 }
 
+interface PickupVisual {
+  group: THREE.Group;
+  iconGroup: THREE.Group;
+  ringMesh: THREE.Mesh;
+  ringMat: THREE.MeshBasicMaterial;
+}
+
 export class SceneRenderer {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
 
   private readonly sunLight: THREE.DirectionalLight;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly skyMat: THREE.ShaderMaterial;
   private readonly textures = new Map<SurfaceType, THREE.CanvasTexture>();
   private readonly worldGroup = new THREE.Group();
   private readonly dummyVisuals = new Map<number, DummyVisual>();
   private readonly remoteVisuals = new Map<number, RemotePlayerVisual>();
   private readonly grenadeVisuals = new Map<number, THREE.Group>();
   private readonly smokeVisuals = new Map<number, THREE.Group>();
+  private readonly pickupVisuals = new Map<number, PickupVisual>();
+  private hillGroup: THREE.Group | null = null;
+  private hillRingMat: THREE.MeshBasicMaterial | null = null;
+  private hillBeamMat: THREE.MeshBasicMaterial | null = null;
+  private currentWorldBounds = { minX: -70, maxX: 70, minZ: -55, maxZ: 55 };
   private dummiesVisible = true;
   private horizontalFovDeg = 112;
   private speedFovBonusDeg = 0;
@@ -641,25 +764,27 @@ export class SceneRenderer {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0xc4d5e8, 0.0028);
+    this.scene.fog = new THREE.FogExp2(0xc4d5e8, 0.0026);
 
-    this.camera = new THREE.PerspectiveCamera(75, 16 / 9, 0.05, 360);
+    this.camera = new THREE.PerspectiveCamera(75, 16 / 9, 0.05, 420);
     this.camera.rotation.order = 'YXZ';
 
-    this.scene.add(createSkyDome());
+    const sky = createSkyDome();
+    this.skyMat = sky.mat;
+    this.scene.add(sky.mesh);
 
-    const hemi = new THREE.HemisphereLight(0xe4f0ff, 0x707b8a, 1.05);
-    this.scene.add(hemi);
+    this.hemiLight = new THREE.HemisphereLight(0xe4f0ff, 0x707b8a, 1.05);
+    this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight(0xfff6e5, 1.55);
-    this.sunLight.position.set(52, 82, 56);
+    this.sunLight.position.set(52, 86, 56);
     this.sunLight.castShadow = settings.shadows !== 'off';
-    this.sunLight.shadow.camera.left = -78;
-    this.sunLight.shadow.camera.right = 78;
-    this.sunLight.shadow.camera.top = 78;
-    this.sunLight.shadow.camera.bottom = -78;
+    this.sunLight.shadow.camera.left = -95;
+    this.sunLight.shadow.camera.right = 95;
+    this.sunLight.shadow.camera.top = 95;
+    this.sunLight.shadow.camera.bottom = -95;
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 220;
+    this.sunLight.shadow.camera.far = 280;
     this.sunLight.shadow.bias = -0.0006;
     this.scene.add(this.sunLight);
 
@@ -676,6 +801,26 @@ export class SceneRenderer {
     window.addEventListener('resize', this.handleResize);
   }
 
+  applyTimeOfDay(tod: TimeOfDayId): void {
+    const p = TIME_OF_DAY_PRESETS[tod] ?? TIME_OF_DAY_PRESETS.noon;
+    (this.skyMat.uniforms.topColor!.value as THREE.Color).setHex(p.topColor);
+    (this.skyMat.uniforms.horizonColor!.value as THREE.Color).setHex(p.horizonColor);
+    (this.skyMat.uniforms.bottomColor!.value as THREE.Color).setHex(p.bottomColor);
+    (this.skyMat.uniforms.sunTint!.value as THREE.Color).setHex(p.sunTint);
+    (this.skyMat.uniforms.sunDir!.value as THREE.Vector3).set(p.sunPos[0], p.sunPos[1], p.sunPos[2]).normalize();
+
+    this.sunLight.position.set(p.sunPos[0], p.sunPos[1], p.sunPos[2]);
+    this.sunLight.color.setHex(p.sunColor);
+    this.sunLight.intensity = p.sunIntensity;
+
+    this.hemiLight.color.setHex(p.hemiSky);
+    this.hemiLight.groundColor.setHex(p.hemiGround);
+    this.hemiLight.intensity = p.hemiIntensity;
+
+    this.scene.fog = new THREE.FogExp2(p.fogColor, p.fogDensity);
+    this.renderer.toneMappingExposure = p.exposure;
+  }
+
   loadWorld(world: World, dummies: readonly BeanDummy[]): void {
     // Dispose previous world meshes & dummy visuals cleanly
     while (this.worldGroup.children.length > 0) {
@@ -686,7 +831,27 @@ export class SceneRenderer {
       }
     }
     this.dummyVisuals.clear();
+    for (const vis of this.pickupVisuals.values()) {
+      this.scene.remove(vis.group);
+    }
+    this.pickupVisuals.clear();
 
+    this.currentWorldBounds = { ...world.bounds };
+    const halfSpan = Math.max(
+      Math.abs(world.bounds.minX),
+      Math.abs(world.bounds.maxX),
+      Math.abs(world.bounds.minZ),
+      Math.abs(world.bounds.maxZ),
+      72,
+    );
+    const shadowHalf = Math.min(115, halfSpan + 12);
+    this.sunLight.shadow.camera.left = -shadowHalf;
+    this.sunLight.shadow.camera.right = shadowHalf;
+    this.sunLight.shadow.camera.top = shadowHalf;
+    this.sunLight.shadow.camera.bottom = -shadowHalf;
+    this.sunLight.shadow.camera.updateProjectionMatrix();
+
+    this.applyTimeOfDay(world.timeOfDay);
     this.buildWorldMeshes(world);
 
     for (const d of dummies) {
@@ -774,6 +939,7 @@ export class SceneRenderer {
           map: this.textures.get(c.surface) ?? null,
           roughness,
           metalness,
+          vertexColors: true,
         });
         materialCache.set(key, mat);
       }
@@ -799,7 +965,7 @@ export class SceneRenderer {
     const scaleOne = new THREE.Vector3(1, 1, 1);
 
     for (const c of world.colliders) {
-      const { key, mat } = getMaterial(c);
+      const { key } = getMaterial(c);
 
       if (c.kind === 'aabb') {
         const sx = c.maxX - c.minX;
@@ -813,7 +979,13 @@ export class SceneRenderer {
             roughness: 0.85,
             metalness: 0.02,
           });
-          const mesh = new THREE.Mesh(geo, [mat, mat, mat, mat, targetMat, mat]);
+          const sideMat = new THREE.MeshStandardMaterial({
+            color: c.color,
+            map: this.textures.get(c.surface) ?? null,
+            roughness: 0.82,
+            metalness: 0.04,
+          });
+          const mesh = new THREE.Mesh(geo, [sideMat, sideMat, sideMat, sideMat, targetMat, sideMat]);
           mesh.position.set(
             (c.minX + c.maxX) * 0.5,
             (c.minY + c.maxY) * 0.5,
@@ -831,6 +1003,8 @@ export class SceneRenderer {
           (c.minY + c.maxY) * 0.5,
           (c.minZ + c.maxZ) * 0.5,
         );
+        const isFloor = c.tag === 'floor' || sy <= 0.05;
+        applyVertexContactAo(geo, c.minY, c.maxY, isFloor);
         pushToBucket(c.tag === 'floor' ? floorBuckets : buckets, key, geo);
       } else if (c.kind === 'obb') {
         const sx = c.halfExtents.x * 2;
@@ -848,16 +1022,18 @@ export class SceneRenderer {
         posVec.set(c.center.x, c.center.y, c.center.z);
         mat4.compose(posVec, quat, scaleOne);
         geo.applyMatrix4(mat4);
+        applyVertexContactAo(geo, c.minY, c.maxY, false);
         pushToBucket(buckets, key, geo);
       } else {
         const h = c.yMax - c.yMin;
         const geo = new THREE.CylinderGeometry(c.radius, c.radius, h, 20);
         geo.translate(c.x, (c.yMin + c.yMax) * 0.5, c.z);
+        applyVertexContactAo(geo, c.yMin, c.yMax, false);
         pushToBucket(buckets, key, geo);
       }
     }
 
-    // Merge all static structures per material (keeps draw calls ~15-25 even on huge maps!)
+    // Merge all static structures per material (keeps draw calls ~15-25 even on huge 5x5 seeded maps!)
     const emitMerged = (map: Map<string, THREE.BufferGeometry[]>, castShadow: boolean): void => {
       for (const [key, geos] of map) {
         const mat = materialCache.get(key);
@@ -876,7 +1052,6 @@ export class SceneRenderer {
 
     emitMerged(floorBuckets, false);
     emitMerged(buckets, true);
-
   }
 
   setDummiesVisible(visible: boolean): void {
@@ -924,6 +1099,7 @@ export class SceneRenderer {
     localTeam: TeamId,
     camPose: CameraPose,
     world: World,
+    allHostile = false,
   ): void {
     const activeIds = new Set<number>();
     const flashColor = new THREE.Color(0xffffff);
@@ -942,8 +1118,10 @@ export class SceneRenderer {
       vis.group.visible = p.alive;
       if (!p.alive) continue;
 
-      // Update team color if player swapped teams
-      if (vis.team !== p.team) {
+      // Update color: distinct team colors in team modes, bright hostile amber/crimson in FFA/GunGame
+      if (allHostile) {
+        vis.baseColor.setHex(0xea580c);
+      } else if (vis.team !== p.team) {
         vis.team = p.team;
         vis.baseColor.setHex(p.team === 'blue' ? 0x3b82f6 : 0xef4444);
       }
@@ -986,10 +1164,7 @@ export class SceneRenderer {
         vis.headMat.color.copy(vis.baseColor).offsetHSL(0, 0, 0.1);
       }
 
-      // Nametag visibility rules:
-      // - Teammates: always visible with HP bar (faded behind walls)
-      // - Enemies: visible only within 40 m AND clear line-of-sight (no wallhack tags!)
-      const isTeammate = p.team === localTeam;
+      const isTeammate = !allHostile && p.team === localTeam;
       const dx = p.x - camPose.x;
       const dy = p.y + 1.55 - camPose.y;
       const dz = p.z - camPose.z;
@@ -1014,11 +1189,9 @@ export class SceneRenderer {
         vis.tagSprite.material.opacity = hasLos ? 0.95 : 0.45;
         vis.tagSprite.material.depthTest = hasLos;
       } else {
-        // No enemy nametags — enemies are read from the world, not the UI
         vis.tagSprite.visible = false;
       }
 
-      // Scale nametag gently with distance so it stays legible
       const tagScale = Math.max(0.9, Math.min(2.4, 0.75 + dist * 0.045));
       vis.tagSprite.scale.set(1.28 * tagScale, 0.35 * tagScale, 1);
       vis.tagSprite.position.y = 2.12 - p.crouch * 0.44;
@@ -1031,7 +1204,6 @@ export class SceneRenderer {
       }
     }
 
-    // Remove visuals for disconnected players
     for (const [id, vis] of this.remoteVisuals) {
       if (!activeIds.has(id)) {
         this.scene.remove(vis.group);
@@ -1095,7 +1267,6 @@ export class SceneRenderer {
       }
     }
 
-    // Volumetric-style expanding dense smoke screen clusters
     const activeSmokeIds = new Set<number>();
     for (const sc of smokeClouds) {
       activeSmokeIds.add(sc.id);
@@ -1151,6 +1322,190 @@ export class SceneRenderer {
         this.smokeVisuals.delete(id);
       }
     }
+  }
+
+  /**
+   * Renders glowing 3D Health (emerald medkit cross) & Ammo (amber tactical crate) pickup pads
+   * with animated floating spin and cooldown ring state.
+   */
+  syncPickups(pickups: readonly PickupRuntimeState[], timeSec: number): void {
+    const activeIds = new Set<number>();
+    for (const p of pickups) {
+      activeIds.add(p.id);
+      let vis = this.pickupVisuals.get(p.id);
+      if (!vis) {
+        const group = new THREE.Group();
+        const isHealth = p.kind === 'health';
+        const accentHex = isHealth ? 0x10b981 : 0xf59e0b;
+
+        // Grounded tactical hexagonal pad
+        const padMat = new THREE.MeshStandardMaterial({
+          color: 0x222833,
+          roughness: 0.55,
+          metalness: 0.45,
+        });
+        const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.76, 0.09, 6), padMat);
+        pad.position.y = 0.045;
+        pad.receiveShadow = true;
+        group.add(pad);
+
+        // Glowing perimeter ring
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: accentHex,
+          transparent: true,
+          opacity: 0.85,
+          side: THREE.DoubleSide,
+        });
+        const ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.56, 0.68, 24), ringMat);
+        ringMesh.rotation.x = -Math.PI / 2;
+        ringMesh.position.y = 0.105;
+        group.add(ringMesh);
+
+        // Floating 3D icon (Emerald Medkit Cross OR Amber Tactical Ammo Box)
+        const iconGroup = new THREE.Group();
+        if (isHealth) {
+          const caseMat = new THREE.MeshStandardMaterial({
+            color: 0xf1f5f9,
+            roughness: 0.35,
+            metalness: 0.15,
+            emissive: 0x064e3b,
+            emissiveIntensity: 0.35,
+          });
+          const crossMat = new THREE.MeshBasicMaterial({ color: 0x10b981 });
+          const box = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.32, 0.18), caseMat);
+          const barH = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.07, 0.2), crossMat);
+          const barV = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.24, 0.2), crossMat);
+          iconGroup.add(box, barH, barV);
+        } else {
+          const crateMat = new THREE.MeshStandardMaterial({
+            color: 0x3b4432,
+            roughness: 0.48,
+            metalness: 0.35,
+            emissive: 0x451a03,
+            emissiveIntensity: 0.3,
+          });
+          const stripeMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+          const box = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.28, 0.26), crateMat);
+          const lid = new THREE.Mesh(new THREE.BoxGeometry(0.49, 0.06, 0.29), crateMat);
+          lid.position.y = 0.14;
+          const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.055, 0.275), stripeMat);
+          stripe.position.y = 0.02;
+          iconGroup.add(box, lid, stripe);
+        }
+        iconGroup.position.y = 0.65;
+        group.add(iconGroup);
+        group.position.set(p.x, p.y, p.z);
+        this.scene.add(group);
+        vis = { group, iconGroup, ringMesh, ringMat };
+        this.pickupVisuals.set(p.id, vis);
+      }
+
+      const ready = p.respawnTimerSec <= 0;
+      vis.iconGroup.visible = ready;
+      if (ready) {
+        vis.iconGroup.position.y = 0.62 + Math.sin(timeSec * 3.1 + p.id) * 0.09;
+        vis.iconGroup.rotation.y = timeSec * 1.45 + p.id;
+        vis.ringMat.opacity = 0.72 + Math.sin(timeSec * 4.5 + p.id) * 0.2;
+        vis.ringMesh.scale.setScalar(1.0);
+      } else {
+        const frac = 1 - Math.max(0, Math.min(1, p.respawnTimerSec / Math.max(0.1, p.maxRespawnSec)));
+        vis.ringMat.opacity = 0.22 + frac * 0.32;
+        vis.ringMesh.scale.setScalar(0.35 + frac * 0.65);
+      }
+    }
+
+    for (const [id, vis] of this.pickupVisuals) {
+      if (!activeIds.has(id)) {
+        this.scene.remove(vis.group);
+        this.pickupVisuals.delete(id);
+      }
+    }
+  }
+
+  /**
+   * Renders the glowing 3D King of the Hill capture zone ring and translucent vertical sky beacon.
+   */
+  syncHillZone(
+    hill: HillZone | null,
+    ownerTeam: TeamId | 'neutral',
+    contested: boolean,
+    timeSec: number,
+  ): void {
+    if (!hill) {
+      if (this.hillGroup) this.hillGroup.visible = false;
+      return;
+    }
+
+    if (!this.hillGroup) {
+      this.hillGroup = new THREE.Group();
+      this.hillRingMat = new THREE.MeshBasicMaterial({
+        color: 0xf59e0b,
+        transparent: true,
+        opacity: 0.75,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const ring = new THREE.Mesh(new THREE.RingGeometry(0.92, 1.0, 48), this.hillRingMat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.08;
+
+      this.hillBeamMat = new THREE.MeshBasicMaterial({
+        color: 0xf59e0b,
+        transparent: true,
+        opacity: 0.12,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.0, 14, 36, 1, true), this.hillBeamMat);
+      beam.position.y = 7.0;
+
+      this.hillGroup.add(ring, beam);
+      this.scene.add(this.hillGroup);
+    }
+
+    this.hillGroup.visible = true;
+    this.hillGroup.position.set(hill.x, hill.y, hill.z);
+    this.hillGroup.scale.set(hill.radius, 1, hill.radius);
+
+    const colorHex = contested
+      ? 0xf59e0b
+      : ownerTeam === 'red'
+        ? 0xef4444
+        : ownerTeam === 'blue'
+          ? 0x3b82f6
+          : 0x38bdf8;
+    const pulse = 0.5 + 0.5 * Math.sin(timeSec * (contested ? 10 : 3.2));
+    this.hillRingMat?.color.setHex(colorHex);
+    if (this.hillRingMat) this.hillRingMat.opacity = 0.58 + pulse * 0.28;
+    this.hillBeamMat?.color.setHex(colorHex);
+    if (this.hillBeamMat) this.hillBeamMat.opacity = 0.08 + pulse * 0.07;
+  }
+
+  /**
+   * Renders a smooth cinematic aerial orbit over the current map for the Tactical Main Menu & Lobby backdrop.
+   */
+  renderMenuOrbit(timeSec: number): RenderStats {
+    const cx = (this.currentWorldBounds.minX + this.currentWorldBounds.maxX) * 0.5;
+    const cz = (this.currentWorldBounds.minZ + this.currentWorldBounds.maxZ) * 0.5;
+    const span = Math.max(
+      this.currentWorldBounds.maxX - this.currentWorldBounds.minX,
+      this.currentWorldBounds.maxZ - this.currentWorldBounds.minZ,
+      64,
+    );
+    const radius = Math.min(54, span * 0.36);
+    const angle = timeSec * 0.11;
+    const camX = cx + Math.cos(angle) * radius;
+    const camZ = cz + Math.sin(angle) * radius;
+    const camY = 17 + Math.sin(timeSec * 0.25) * 2.5;
+
+    this.camera.position.set(camX, camY, camZ);
+    this.camera.lookAt(cx, 1.8, cz);
+    this.camera.updateMatrixWorld();
+    this.renderer.render(this.scene, this.camera);
+    return {
+      drawCalls: this.renderer.info.render.calls,
+      triangles: this.renderer.info.render.triangles,
+    };
   }
 
   projectToScreen(x: number, y: number, z: number): { x: number; y: number; visible: boolean } {

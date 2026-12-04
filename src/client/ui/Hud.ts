@@ -1,24 +1,33 @@
 import {
   GRENADE_WEAPONS,
   HitZone,
+  MapPresetId,
   MeleeKind,
   MovementTunables,
   PRIMARY_WEAPONS,
+  PickupKind,
   PlayerLoadout,
   PlayerState,
   SECONDARY_WEAPONS,
   WEAPONS,
   WeaponId,
   WeaponState,
+  World,
   isSniperScopeActive,
   len2,
 } from '../../sim';
+import {
+  GAME_MODES,
+  GUN_GAME_LADDER,
+  MatchStateSnapshot,
+  isTeamMode,
+} from '../../host/modes';
 import { KillFeedEvent, RosterEntry, TeamId } from '../../net/protocol';
 import { APP_VERSION } from '../../version';
 import { NetStatusSnapshot } from '../net/NetClient';
 import { ClientSettings, formatKeyCode, sanitizePlayerName } from '../settings';
 
-export type MapId = 'tactical' | 'gym';
+export type MapId = MapPresetId;
 
 export interface DeathInfo {
   killerName: string;
@@ -53,6 +62,7 @@ export interface HudCallbacks {
 
 const MAP_LABELS: Record<MapId, string> = {
   tactical: 'Arena',
+  seeded: 'Seeded',
   gym: 'Range',
 };
 
@@ -102,6 +112,11 @@ export class Hud {
   private readonly scoreEl: HTMLDivElement;
   private readonly scoreRedEl: HTMLSpanElement;
   private readonly scoreBlueEl: HTMLSpanElement;
+  private readonly matchModeEl: HTMLSpanElement;
+  private readonly matchClockEl: HTMLSpanElement;
+  private readonly matchObjEl: HTMLDivElement;
+  private readonly centerBannerEl: HTMLDivElement;
+  private readonly pickupToastEl: HTMLDivElement;
   private readonly pingWarnEl: HTMLDivElement;
   private readonly killFeedEl: HTMLDivElement;
 
@@ -243,11 +258,25 @@ export class Hud {
     this.reloadTrackEl.appendChild(this.reloadFillEl);
     weaponEl.append(weaponHead, this.ammoRowEl, this.reloadTrackEl, this.reloadHintEl);
 
-    // Team score — top center (rooms only)
+    // Top-center match header (mode badge + clock + score + mode objective pill)
+    const matchWrap = el('div', 'hud-match-top');
     this.scoreEl = el('div', 'hud-score hidden');
+    this.matchModeEl = el('span', 'hud-mode-badge', 'TDM');
     this.scoreRedEl = el('span', 'score-red', '0');
+    this.matchClockEl = el('span', 'hud-clock', '10:00');
     this.scoreBlueEl = el('span', 'score-blue', '0');
-    this.scoreEl.append(this.scoreRedEl, el('span', 'score-sep'), this.scoreBlueEl);
+    this.scoreEl.append(
+      this.matchModeEl,
+      this.scoreRedEl,
+      this.matchClockEl,
+      this.scoreBlueEl,
+    );
+    this.matchObjEl = el('div', 'hud-obj-pill hidden');
+    matchWrap.append(this.scoreEl, this.matchObjEl);
+
+    // Center countdown / round banner & pickup toast
+    this.centerBannerEl = el('div', 'hud-center-banner hidden');
+    this.pickupToastEl = el('div', 'hud-pickup-toast hidden');
 
     // Connection warning — top left, only when ping is bad
     this.pingWarnEl = el('div', 'hud-ping hidden');
@@ -255,7 +284,15 @@ export class Hud {
     // Kill feed — top right
     this.killFeedEl = el('div', 'hud-killfeed');
 
-    this.hudEl.append(this.healthEl, weaponEl, this.scoreEl, this.pingWarnEl, this.killFeedEl);
+    this.hudEl.append(
+      this.healthEl,
+      weaponEl,
+      matchWrap,
+      this.centerBannerEl,
+      this.pickupToastEl,
+      this.pingWarnEl,
+      this.killFeedEl,
+    );
 
     // ---------------------------------------------------------------------
     // Death screen
@@ -477,13 +514,98 @@ export class Hud {
     this.paused = paused;
     if (!paused) this.started = true;
     this.playBtn.textContent = this.started ? 'Resume' : 'Play';
-    this.menuEl.classList.toggle('hidden', !paused);
+    // MenuHub owns the full tactical main menu, room lobby, pause strip & match-end summary
+    this.menuEl.classList.add('hidden');
     this.hudEl.classList.toggle('hidden', !this.started || paused);
     this.crosshairEl.classList.toggle('hidden', paused);
     this.meleeChargeTrackEl.classList.toggle('hidden', paused);
     if (paused) this.scopeOverlayEl.classList.add('hidden');
     this.nameInput.classList.toggle('hidden', this.inRoom);
     this.refreshScoreboard();
+  }
+
+  private pickupToastTimer: number | null = null;
+
+  triggerPickupToast(kind: PickupKind): void {
+    this.pickupToastEl.textContent = kind === 'health' ? '+35 HP MEDKIT' : '+2 MAGS & GRENADE';
+    this.pickupToastEl.className = `hud-pickup-toast ${kind}`;
+    if (this.pickupToastTimer !== null) window.clearTimeout(this.pickupToastTimer);
+    this.pickupToastTimer = window.setTimeout(() => {
+      this.pickupToastEl.classList.add('hidden');
+    }, 1600);
+  }
+
+  updateMatchState(ms: MatchStateSnapshot, world: World): void {
+    const showMatchBar = this.inRoom;
+    this.scoreEl.classList.toggle('hidden', !showMatchBar);
+    if (!showMatchBar) {
+      this.matchObjEl.classList.add('hidden');
+      this.centerBannerEl.classList.add('hidden');
+      return;
+    }
+
+    this.matchModeEl.textContent = GAME_MODES[ms.mode].shortName;
+    const totalSec = Math.ceil(ms.timeRemainingSec);
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    this.matchClockEl.textContent = `${mins}:${String(secs).padStart(2, '0')}`;
+
+    if (isTeamMode(ms.mode)) {
+      this.scoreRedEl.classList.remove('hidden');
+      this.scoreBlueEl.classList.remove('hidden');
+      this.scoreRedEl.textContent = String(ms.scoreRed);
+      this.scoreBlueEl.textContent = String(ms.scoreBlue);
+    } else {
+      this.scoreRedEl.classList.add('hidden');
+      this.scoreBlueEl.classList.add('hidden');
+    }
+
+    // Mode-specific objective pill
+    if (ms.mode === 'koth') {
+      const hill = world.hillZones[ms.activeHillIndex % Math.max(1, world.hillZones.length)];
+      const status = ms.hillContested
+        ? 'CONTESTED'
+        : ms.hillOwner === 'red'
+          ? 'RED CONTROL'
+          : ms.hillOwner === 'blue'
+            ? 'BLUE CONTROL'
+            : 'OPEN';
+      this.matchObjEl.textContent = `HILL · ${hill?.name ?? 'ZONE'} · ${Math.ceil(ms.hillTimeRemainingSec)}s · ${status}`;
+      this.matchObjEl.className = `hud-obj-pill hill-${ms.hillContested ? 'contested' : ms.hillOwner}`;
+    } else if (ms.mode === 'gungame') {
+      const myTier = ms.gunGameTiers[this.localPlayerId] ?? 0;
+      const curW = GUN_GAME_LADDER[Math.min(myTier, GUN_GAME_LADDER.length - 1)] ?? 'knife';
+      const nextW = GUN_GAME_LADDER[myTier + 1];
+      this.matchObjEl.textContent = nextW
+        ? `TIER ${myTier + 1}/${GUN_GAME_LADDER.length} · ${WEAPONS[curW].name} → ${WEAPONS[nextW].name}`
+        : `FINAL TIER · ${WEAPONS.knife.name} FOR THE WIN!`;
+      this.matchObjEl.className = 'hud-obj-pill';
+    } else if (ms.mode === 'ffa') {
+      this.matchObjEl.textContent = ms.leaderName
+        ? `LEADER: ${ms.leaderName} (${ms.leaderScore}/${ms.rules.scoreLimit})`
+        : `FIRST TO ${ms.rules.scoreLimit} KILLS`;
+      this.matchObjEl.className = 'hud-obj-pill';
+    } else if (ms.mode === 'duel') {
+      const wLabel = ms.forcedWeapon ? ` · ${WEAPONS[ms.forcedWeapon].name}` : '';
+      this.matchObjEl.textContent = `ROUND ${ms.roundNumber} · FIRST TO ${ms.rules.scoreLimit}${wLabel}`;
+      this.matchObjEl.className = 'hud-obj-pill';
+    } else {
+      this.matchObjEl.classList.add('hidden');
+    }
+
+    // Center countdown / round transition banner
+    if (ms.phase === 'countdown') {
+      const num = Math.max(1, Math.ceil(ms.countdownSec));
+      const wLabel = ms.mode === 'duel' && ms.forcedWeapon ? ` · ${WEAPONS[ms.forcedWeapon].name}` : '';
+      this.centerBannerEl.textContent =
+        ms.mode === 'duel' ? `ROUND ${ms.roundNumber}${wLabel} · ${num}` : `MATCH STARTING · ${num}`;
+      this.centerBannerEl.classList.remove('hidden');
+    } else if (ms.phase === 'round_end') {
+      this.centerBannerEl.textContent = `ROUND ${ms.roundNumber} COMPLETE · RED ${ms.scoreRed} — ${ms.scoreBlue} BLUE`;
+      this.centerBannerEl.classList.remove('hidden');
+    } else {
+      this.centerBannerEl.classList.add('hidden');
+    }
   }
 
   setScoreboardHeld(held: boolean): void {

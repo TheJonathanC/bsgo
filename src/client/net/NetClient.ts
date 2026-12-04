@@ -1,6 +1,9 @@
 import {
   DEFAULT_LOADOUT,
+  DEFAULT_MAP_CONFIG,
+  MapConfig,
   MovementTunables,
+  PickupRuntimeState,
   PlayerInput,
   PlayerLoadout,
   PlayerState,
@@ -10,9 +13,17 @@ import {
   clamp,
   dequantizePitch,
   dequantizeYaw,
+  sanitizeMapConfig,
   stepPlayer,
 } from '../../sim';
 import { HostServer } from '../../host/HostServer';
+import {
+  MatchPhase,
+  MatchRules,
+  MatchStateSnapshot,
+  createInitialMatchState,
+  getDefaultMatchRules,
+} from '../../host/modes';
 import { SignalingClient } from '../../net/SignalingClient';
 import { WebRtcPeer } from '../../net/WebRtcPeer';
 import {
@@ -56,7 +67,8 @@ export interface InterpolatedRemotePlayer {
 
 export interface NetClientCallbacks {
   onStatusChange: (status: NetStatusSnapshot) => void;
-  onMapChange: (mapId: NetMapId) => void;
+  onMapChange: (mapId: NetMapId, mapConfig?: MapConfig) => void;
+  onMatchStateChange?: (state: MatchStateSnapshot) => void;
   onReliableEvent: (msg: ReliableMessage) => void;
   onLocalRespawn: (x: number, y: number, z: number, yaw: number) => void;
 }
@@ -70,6 +82,7 @@ export interface NetStatusSnapshot {
   statusText: string;
   roster: RosterEntry[];
   connecting: boolean;
+  matchState: MatchStateSnapshot;
 }
 
 interface BufferedSnapshot {
@@ -116,6 +129,11 @@ export class NetClient {
   private statusText = '';
   private roster: RosterEntry[] = [];
   private killFeed: KillFeedEvent[] = [];
+  private matchState: MatchStateSnapshot = createInitialMatchState(
+    getDefaultMatchRules('tdm'),
+    DEFAULT_MAP_CONFIG,
+    'playing',
+  );
 
   // Host state
   private hostServer: HostServer | null = null;
@@ -197,6 +215,14 @@ export class NetClient {
     return { x: this.reconOffsetX, y: this.reconOffsetY, z: this.reconOffsetZ };
   }
 
+  getMatchState(): MatchStateSnapshot {
+    return this.matchState;
+  }
+
+  getHostPickups(): readonly PickupRuntimeState[] {
+    return this.hostServer ? this.hostServer.getPickups() : [];
+  }
+
   getStatus(): NetStatusSnapshot {
     return {
       mode: this.mode,
@@ -207,6 +233,7 @@ export class NetClient {
       statusText: this.statusText,
       roster: this.roster,
       connecting: this.connecting,
+      matchState: this.matchState,
     };
   }
 
@@ -219,6 +246,9 @@ export class NetClient {
     playerName: string,
     team: TeamId,
     loadout: PlayerLoadout = DEFAULT_LOADOUT,
+    mapConfig?: MapConfig,
+    rules?: Partial<MatchRules>,
+    initialPhase: MatchPhase = 'lobby',
   ): Promise<string> {
     await this.leaveSession();
     this.connecting = true;
@@ -237,6 +267,8 @@ export class NetClient {
       this.localHp = 100;
       this.localAlive = true;
       this.pingMs = 0;
+
+      const resolvedMapCfg = sanitizeMapConfig(mapConfig ?? world.mapConfig ?? { ...DEFAULT_MAP_CONFIG, preset: mapId });
 
       this.hostServer = new HostServer(
         world,
@@ -260,11 +292,18 @@ export class NetClient {
           onLocalEvent: (msg) => this.handleIncomingReliable(msg),
         },
         loadout,
+        {
+          mapConfig: resolvedMapCfg,
+          rules,
+          initialPhase,
+        },
       );
 
       this.roster = this.hostServer.getRoster();
+      this.matchState = this.hostServer.getMatchState();
       this.connecting = false;
       this.statusText = '';
+      this.callbacks.onMatchStateChange?.(this.matchState);
       this.emitStatus();
 
       // Poll for joining peers every 1.5 s
@@ -426,16 +465,44 @@ export class NetClient {
     this.pingMs = 0;
     this.roster = [];
     this.killFeed = [];
+    this.matchState = createInitialMatchState(getDefaultMatchRules('tdm'), DEFAULT_MAP_CONFIG, 'playing');
     if (resetStatus) this.statusText = '';
+    this.callbacks.onMatchStateChange?.(this.matchState);
     this.emitStatus();
   }
 
-  onHostMapChanged(world: World, mapId: NetMapId): void {
+  onHostMapChanged(world: World, mapId: NetMapId, mapConfig?: MapConfig): void {
     if (this.mode !== 'host' || !this.hostServer) return;
-    this.hostServer.setWorld(world, mapId);
+    this.hostServer.setWorld(world, mapId, mapConfig);
+    this.matchState = this.hostServer.getMatchState();
+    this.callbacks.onMatchStateChange?.(this.matchState);
     if (this.roomCode && this.hostSecret) {
       void this.signaling.refreshRoom(this.roomCode, this.hostSecret, mapId).catch(() => {});
     }
+  }
+
+  configureHostMatch(rulesPatch: Partial<MatchRules>, mapConfig?: Partial<MapConfig>): void {
+    if (this.mode !== 'host' || !this.hostServer) return;
+    this.hostServer.configureMatch(rulesPatch, mapConfig);
+    this.matchState = this.hostServer.getMatchState();
+    this.callbacks.onMatchStateChange?.(this.matchState);
+    this.emitStatus();
+  }
+
+  startHostMatch(): void {
+    if (this.mode !== 'host' || !this.hostServer) return;
+    this.hostServer.startMatch(false);
+    this.matchState = this.hostServer.getMatchState();
+    this.callbacks.onMatchStateChange?.(this.matchState);
+    this.emitStatus();
+  }
+
+  returnHostToLobby(): void {
+    if (this.mode !== 'host' || !this.hostServer) return;
+    this.hostServer.returnToLobby();
+    this.matchState = this.hostServer.getMatchState();
+    this.callbacks.onMatchStateChange?.(this.matchState);
+    this.emitStatus();
   }
 
   requestSwapTeam(): void {
@@ -811,9 +878,17 @@ export class NetClient {
       this.reconOffsetZ = 0;
       this.roster = msg.roster;
       this.statusText = '';
-      this.callbacks.onMapChange(msg.mapId);
+      if (msg.matchState) {
+        this.matchState = msg.matchState;
+        this.callbacks.onMatchStateChange?.(msg.matchState);
+      }
+      this.callbacks.onMapChange(msg.mapId, msg.mapConfig);
       // Immediately place joining player in their own assigned team spawn pad!
       this.callbacks.onLocalRespawn(msg.spawnX, msg.spawnY, msg.spawnZ, msg.spawnYaw);
+      this.emitStatus();
+    } else if (msg.type === 'match_state') {
+      this.matchState = msg.state;
+      this.callbacks.onMatchStateChange?.(msg.state);
       this.emitStatus();
     } else if (msg.type === 'roster') {
       this.roster = msg.roster;
@@ -840,7 +915,7 @@ export class NetClient {
         this.callbacks.onLocalRespawn(msg.x, msg.y, msg.z, msg.yaw);
       }
     } else if (msg.type === 'map_change') {
-      this.callbacks.onMapChange(msg.mapId);
+      this.callbacks.onMapChange(msg.mapId, msg.mapConfig);
     } else if (msg.type === 'host_closing') {
       this.statusText = msg.reason;
       void this.leaveSession(false);

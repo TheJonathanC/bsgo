@@ -1,4 +1,5 @@
 import { Vec3, degToRad } from './math';
+import { HillZone, MapConfig, PickupKind, PickupSpawn, TimeOfDayId } from './mapgen/types';
 
 export type SurfaceType = 'concrete' | 'metal' | 'wood' | 'gravel' | 'grass';
 
@@ -147,6 +148,13 @@ export class SpatialGrid {
   }
 }
 
+export interface WorldBounds {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
 export interface World {
   readonly name: string;
   readonly colliders: readonly Collider[];
@@ -154,13 +162,32 @@ export interface World {
   readonly spawn: SpawnPoint;
   readonly blueSpawns: readonly SpawnPoint[];
   readonly redSpawns: readonly SpawnPoint[];
+  readonly ffaSpawns: readonly SpawnPoint[];
+  readonly duelSpawns: readonly [SpawnPoint, SpawnPoint];
+  readonly pickups: readonly PickupSpawn[];
+  readonly hillZones: readonly HillZone[];
   readonly markers: readonly MapMarker[];
+  readonly timeOfDay: TimeOfDayId;
+  readonly mapConfig?: MapConfig;
+  readonly bounds: WorldBounds;
+}
+
+export interface WorldBuildOptions {
+  ffaSpawns?: readonly SpawnPoint[];
+  duelSpawns?: readonly [SpawnPoint, SpawnPoint];
+  timeOfDay?: TimeOfDayId;
+  mapConfig?: MapConfig;
+  bounds?: WorldBounds;
 }
 
 export class WorldBuilder {
   private nextId = 1;
+  private nextPickupId = 1;
+  private nextHillId = 1;
   readonly colliders: Collider[] = [];
   readonly markers: MapMarker[] = [];
+  readonly pickups: PickupSpawn[] = [];
+  readonly hillZones: HillZone[] = [];
 
   addAabb(
     minX: number,
@@ -386,12 +413,63 @@ export class WorldBuilder {
     this.markers.push({ x, y, z, title, subtitle });
   }
 
+  addPickup(kind: PickupKind, x: number, y: number, z: number): PickupSpawn {
+    const p: PickupSpawn = { id: this.nextPickupId++, kind, x, y, z };
+    this.pickups.push(p);
+    return p;
+  }
+
+  addHillZone(name: string, x: number, y: number, z: number, radius = 6.5): HillZone {
+    const h: HillZone = { id: this.nextHillId++, name, x, y, z, radius };
+    this.hillZones.push(h);
+    return h;
+  }
+
   build(
     name: string,
     spawn: SpawnPoint,
     blueSpawns: readonly SpawnPoint[] = [spawn],
     redSpawns: readonly SpawnPoint[] = [spawn],
+    options: WorldBuildOptions = {},
   ): World {
+    let minX = -30;
+    let maxX = 30;
+    let minZ = -30;
+    let maxZ = 30;
+    if (options.bounds) {
+      minX = options.bounds.minX;
+      maxX = options.bounds.maxX;
+      minZ = options.bounds.minZ;
+      maxZ = options.bounds.maxZ;
+    } else if (this.colliders.length > 0) {
+      minX = Infinity;
+      maxX = -Infinity;
+      minZ = Infinity;
+      maxZ = -Infinity;
+      for (let i = 0; i < this.colliders.length; i++) {
+        const c = this.colliders[i]!;
+        if (c.minX < minX) minX = c.minX;
+        if (c.maxX > maxX) maxX = c.maxX;
+        if (c.minZ < minZ) minZ = c.minZ;
+        if (c.maxZ > maxZ) maxZ = c.maxZ;
+      }
+    }
+
+    const ffaSpawns =
+      options.ffaSpawns && options.ffaSpawns.length > 0
+        ? options.ffaSpawns
+        : [...redSpawns, ...blueSpawns];
+
+    const duelSpawns: readonly [SpawnPoint, SpawnPoint] = options.duelSpawns ?? [
+      redSpawns[0] ?? spawn,
+      blueSpawns[0] ?? spawn,
+    ];
+
+    const hillZones: readonly HillZone[] =
+      this.hillZones.length > 0
+        ? this.hillZones
+        : [{ id: 1, name: 'CENTER HILL', x: 0, y: 0, z: 0, radius: 6.5 }];
+
     return {
       name,
       colliders: this.colliders,
@@ -399,7 +477,14 @@ export class WorldBuilder {
       spawn,
       blueSpawns,
       redSpawns,
+      ffaSpawns,
+      duelSpawns,
+      pickups: this.pickups,
+      hillZones,
       markers: this.markers,
+      timeOfDay: options.timeOfDay ?? 'noon',
+      mapConfig: options.mapConfig,
+      bounds: { minX, maxX, minZ, maxZ },
     };
   }
 }
@@ -415,7 +500,10 @@ export class WorldBuilder {
  * - Geometry stress-test corner (cylinders, acute 45° V-wedge, tight corridors)
  * - Surface footstep strips (concrete, metal, wood, gravel, grass)
  */
-export function createTestBoxMap(): World {
+export function createTestBoxMap(
+  timeOfDay: TimeOfDayId = 'noon',
+  pickupsEnabled = true,
+): World {
   const b = new WorldBuilder();
 
   // Palette (clean, tactical architectural greybox + accent strips)
@@ -579,10 +667,21 @@ export function createTestBoxMap(): World {
   b.addBoxCenter(31.65, 0, -1.5, 1.6, 2.6, 5.0, 'concrete', C_CONCRETE, 'alley-r');
   b.addMarker(23.0, 4.1, -1.0, 'GEOMETRY STRESS TEST', 'Cylinders · 45° V-wedge · tight alley');
 
-  return b.build('Phase 1 — Movement Test Box Map', {
-    x: 0,
-    y: 0,
-    z: 3.0,
-    yaw: 0, // facing -Z toward counter-strafe lane & stairs/ramps
-  });
+  if (pickupsEnabled) {
+    b.addPickup('health', -4.5, 0, -4.5);
+    b.addPickup('ammo', 4.5, 0, -4.5);
+  }
+
+  return b.build(
+    'BSGO Firing & Movement Range',
+    {
+      x: 0,
+      y: 0,
+      z: 3.0,
+      yaw: 0, // facing -Z toward counter-strafe lane & stairs/ramps
+    },
+    undefined,
+    undefined,
+    { timeOfDay },
+  );
 }

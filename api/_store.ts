@@ -6,7 +6,7 @@ export interface StoredRoom {
   code: string;
   hostSecret: string;
   hostName: string;
-  mapId: 'tactical' | 'gym';
+  mapId: 'tactical' | 'seeded' | 'gym';
   maxPlayers: number;
   locked: boolean;
   createdAt: number;
