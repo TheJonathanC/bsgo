@@ -37,6 +37,9 @@ export interface GrenadeBounceEvent {
   x: number;
   y: number;
   z: number;
+  nx: number;
+  ny: number;
+  nz: number;
   surface: SurfaceType;
   impactSpeed: number;
 }
@@ -66,7 +69,7 @@ export const SMOKE_DURATION_SEC = 13.0;
 
 export interface GrenadeTrajectoryPreview {
   points: Array<{ x: number; y: number; z: number }>;
-  bounces: Array<{ x: number; y: number; z: number }>;
+  bounces: Array<{ x: number; y: number; z: number; nx: number; ny: number; nz: number }>;
   endPoint: { x: number; y: number; z: number };
   detonatesMidAir: boolean;
 }
@@ -149,7 +152,7 @@ export function predictGrenadeTrajectory(
   );
   const list: ActiveGrenade[] = [sim];
   const points: Array<{ x: number; y: number; z: number }> = [{ x: sim.x, y: sim.y, z: sim.z }];
-  const bounces: Array<{ x: number; y: number; z: number }> = [];
+  const bounces: Array<{ x: number; y: number; z: number; nx: number; ny: number; nz: number }> = [];
 
   const maxSteps = Math.min(200, Math.max(1, Math.ceil((sim.fuseSec + 0.05) / TICK_DT)));
   let lastX = sim.x;
@@ -160,7 +163,7 @@ export function predictGrenadeTrajectory(
   for (let step = 0; step < maxSteps && list.length > 0; step++) {
     const res = stepGrenades(list, world, TICK_DT);
     for (const b of res.bounces) {
-      bounces.push({ x: b.x, y: b.y, z: b.z });
+      bounces.push({ x: b.x, y: b.y, z: b.z, nx: b.nx, ny: b.ny, nz: b.nz });
       points.push({ x: b.x, y: b.y, z: b.z });
     }
     if (res.detonations.length > 0) {
@@ -271,6 +274,9 @@ export function stepGrenades(
               x: g.x,
               y: g.y,
               z: g.z,
+              nx: hit.nx,
+              ny: hit.ny,
+              nz: hit.nz,
               surface: hit.surface,
               impactSpeed,
             });

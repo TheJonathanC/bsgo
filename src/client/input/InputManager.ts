@@ -55,6 +55,7 @@ export interface InputCallbacks {
   onPointerLockChange: (locked: boolean) => void;
   onToggleDebug: () => void;
   onToggleFlashlight?: () => void;
+  onInteract?: () => void;
   onScoreboard: (held: boolean) => void;
   onUserGesture: () => void;
   onMouseDelta?: (dx: number, dy: number) => void;
@@ -492,6 +493,9 @@ export class InputManager {
       }
       if (e.code === this.settings.keybinds.flashlight) {
         this.callbacks.onToggleFlashlight?.();
+      }
+      if (e.code === 'KeyG' && this.settings.keybinds.grenade !== 'KeyG') {
+        this.callbacks.onInteract?.();
       }
       if (e.code === this.settings.keybinds.slot1) {
         this.pendingSwitch = this.activeLoadout.primary;

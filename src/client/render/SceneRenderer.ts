@@ -4,6 +4,8 @@ import {
   ALL_WEAPON_IDS,
   ActiveGrenade,
   ActiveSmokeCloud,
+  ArmoryPanel,
+  ArmoryWeaponId,
   BeanDummy,
   CameraPose,
   Collider,
@@ -11,8 +13,10 @@ import {
   GrenadeTrajectoryPreview,
   HillZone,
   PickupRuntimeState,
+  PlayerLoadout,
   SurfaceType,
   TimeOfDayId,
+  WEAPONS,
   WeaponId,
   World,
   degToRad,
@@ -221,6 +225,262 @@ function createSprayBoardTexture(): THREE.CanvasTexture {
   ctx.moveTo(cx, cy - 220);
   ctx.lineTo(cx, cy + 150);
   ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+function createArmoryHeaderTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 1024;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+
+  ctx.fillStyle = '#0d121c';
+  ctx.fillRect(0, 0, c.width, c.height);
+
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillRect(0, 0, 12, c.height);
+  ctx.fillRect(c.width - 12, 0, 12, c.height);
+
+  ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(2, 2, c.width - 4, c.height - 4);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '800 38px "Inter", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('ARMORY WALL  ·  WEAPON RACK', c.width * 0.5, 48);
+
+  ctx.fillStyle = '#fcd34d';
+  ctx.font = '700 22px monospace';
+  ctx.fillText('SHOOT ANY PLAQUE  OR  AIM + PRESS [G]  TO SWITCH', c.width * 0.5, 94);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+function drawWeaponSilhouette(ctx: CanvasRenderingContext2D, weaponId: ArmoryWeaponId): void {
+  ctx.save();
+  ctx.translate(256, 128);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.strokeStyle = '#94a3b8';
+  ctx.lineWidth = 3;
+
+  if (weaponId === 'ak47') {
+    // Classic AK-47 profile: angled stock, receiver, curved banana mag, front sight & muzzle
+    ctx.beginPath();
+    ctx.moveTo(-165, -4);
+    ctx.lineTo(-92, -16);
+    ctx.lineTo(75, -16);
+    ctx.lineTo(158, -11);
+    ctx.lineTo(158, -3);
+    ctx.lineTo(132, -3);
+    ctx.lineTo(132, -22);
+    ctx.lineTo(123, -22);
+    ctx.lineTo(123, -3);
+    ctx.lineTo(68, -2);
+    ctx.lineTo(64, 12);
+    ctx.lineTo(26, 12);
+    ctx.lineTo(44, 54);
+    ctx.lineTo(20, 58);
+    ctx.lineTo(2, 16);
+    ctx.lineTo(-34, 16);
+    ctx.lineTo(-50, 48);
+    ctx.lineTo(-68, 44);
+    ctx.lineTo(-58, 14);
+    ctx.lineTo(-96, 14);
+    ctx.lineTo(-162, 34);
+    ctx.closePath();
+    ctx.fill();
+  } else if (weaponId === 'awm') {
+    // Long sniper rifle with elevated telescopic scope & bipod
+    ctx.fillRect(-172, -10, 120, 26);
+    ctx.fillRect(-54, -14, 130, 22);
+    ctx.fillRect(76, -11, 108, 9);
+    ctx.fillRect(178, -14, 12, 15); // muzzle brake
+    // Scope & rings
+    ctx.fillRect(-38, -36, 98, 14);
+    ctx.fillRect(-46, -39, 14, 20);
+    ctx.fillRect(56, -40, 20, 22);
+    ctx.fillRect(-16, -22, 8, 10);
+    ctx.fillRect(28, -22, 8, 10);
+    // Thumbhole & mag
+    ctx.fillRect(-8, 8, 28, 24);
+    ctx.fillRect(-62, 12, 20, 32);
+  } else if (weaponId === 'remington870') {
+    // Classic pump-action shotgun with wooden forend & under-barrel tube
+    ctx.beginPath();
+    ctx.moveTo(-168, 22);
+    ctx.lineTo(-92, -10);
+    ctx.lineTo(166, -10);
+    ctx.lineTo(166, 0);
+    ctx.lineTo(118, 0);
+    ctx.lineTo(118, 10);
+    ctx.lineTo(-42, 10);
+    ctx.lineTo(-68, 18);
+    ctx.lineTo(-158, 42);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#d97706';
+    ctx.fillRect(18, 1, 68, 16); // pump forend highlight
+  } else if (weaponId === 'mp5') {
+    // Compact H&K MP5 SMG with curved slim mag & collapsible stock
+    ctx.fillRect(-130, -14, 64, 10);
+    ctx.fillRect(-134, -20, 10, 32);
+    ctx.fillRect(-68, -20, 148, 28);
+    ctx.fillRect(80, -14, 44, 10);
+    ctx.fillRect(62, -28, 10, 10);
+    // Curved slim 9mm mag
+    ctx.beginPath();
+    ctx.moveTo(12, 8);
+    ctx.lineTo(30, 8);
+    ctx.lineTo(42, 54);
+    ctx.lineTo(24, 56);
+    ctx.closePath();
+    ctx.fill();
+    // Grip
+    ctx.beginPath();
+    ctx.moveTo(-44, 8);
+    ctx.lineTo(-22, 8);
+    ctx.lineTo(-34, 46);
+    ctx.lineTo(-54, 42);
+    ctx.closePath();
+    ctx.fill();
+  } else if (weaponId === 'glock17') {
+    // Sleek boxy 9mm pistol
+    ctx.fillRect(-74, -26, 152, 26);
+    ctx.fillRect(-64, 0, 118, 10);
+    ctx.beginPath();
+    ctx.moveTo(-64, 8);
+    ctx.lineTo(-24, 8);
+    ctx.lineTo(-38, 60);
+    ctx.lineTo(-76, 56);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeRect(-22, 8, 30, 20);
+  } else if (weaponId === 'deagle') {
+    // Heavy angular Desert Eagle .50 AE
+    ctx.beginPath();
+    ctx.moveTo(-88, -32);
+    ctx.lineTo(100, -32);
+    ctx.lineTo(108, -14);
+    ctx.lineTo(94, 4);
+    ctx.lineTo(-74, 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-74, 4);
+    ctx.lineTo(-26, 4);
+    ctx.lineTo(-42, 62);
+    ctx.lineTo(-86, 56);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeRect(-22, 4, 34, 22);
+  } else if (weaponId === 'frag') {
+    // M67 Frag sphere + fuse head + spoon + pull ring
+    ctx.beginPath();
+    ctx.arc(0, 12, 38, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(-13, -40, 26, 18);
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(-26, -31, 13, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillRect(13, -38, 12, 52);
+  } else if (weaponId === 'smoke') {
+    // M18 Smoke cylinder canister
+    ctx.fillRect(-26, -34, 52, 86);
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(-26, -12, 52, 16);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(-12, -50, 24, 16);
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(-24, -42, 11, 0, Math.PI * 2);
+    ctx.stroke();
+  } else {
+    // M84 Flashbang canister with vent ports
+    ctx.fillRect(-22, -36, 44, 88);
+    ctx.fillStyle = '#0f172a';
+    for (const dy of [-14, 8, 30]) {
+      ctx.beginPath();
+      ctx.arc(-9, dy, 5, 0, Math.PI * 2);
+      ctx.arc(9, dy, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(-22, -28, 44, 8);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(-11, -52, 22, 16);
+  }
+
+  ctx.restore();
+}
+
+function createArmoryPanelTexture(weaponId: ArmoryWeaponId): THREE.CanvasTexture {
+  const spec = WEAPONS[weaponId];
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+
+  // Dark obsidian tactical plate
+  ctx.fillStyle = '#0f1520';
+  ctx.fillRect(0, 0, c.width, c.height);
+
+  // Subtle blueprint grid
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+  ctx.lineWidth = 1;
+  for (let x = 32; x < c.width; x += 32) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, c.height);
+    ctx.stroke();
+  }
+  for (let y = 32; y < c.height; y += 32) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(c.width, y);
+    ctx.stroke();
+  }
+
+  // Category tag pill top-left
+  const catLabel = spec.slot === 1 ? 'PRIMARY' : spec.slot === 2 ? 'SIDEARM' : 'ORDNANCE';
+  const catColor = spec.slot === 1 ? '#f59e0b' : spec.slot === 2 ? '#38bdf8' : '#34d399';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+  ctx.fillRect(18, 16, 118, 28);
+  ctx.fillStyle = catColor;
+  ctx.fillRect(18, 16, 5, 28);
+  ctx.font = '800 15px monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(catLabel, 32, 31);
+
+  // Slot number top-right
+  ctx.fillStyle = 'rgba(226, 232, 240, 0.45)';
+  ctx.font = '700 16px monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText(spec.slot === 4 ? 'KEY C' : `SLOT ${spec.slot}`, c.width - 18, 31);
+
+  // Crisp silhouette in center
+  drawWeaponSilhouette(ctx, weaponId);
+
+  // Weapon name bottom bar
+  ctx.fillStyle = 'rgba(7, 10, 16, 0.72)';
+  ctx.fillRect(0, 198, c.width, 58);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '800 32px "Inter", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(spec.name, c.width * 0.5, 228);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -757,20 +1017,39 @@ export class SceneRenderer {
   private readonly camRightScratch = new THREE.Vector3();
   private readonly camUpScratch = new THREE.Vector3();
 
-  // Translucent 3D grenade trajectory arc, bounce markers, and drop/detonation ring
+  // Translucent 3D grenade trajectory ribbon, animated flow beads, surface-aligned bounce rings, and far drop beacon
   private readonly trajGroup = new THREE.Group();
-  private readonly trajLine: THREE.Line;
-  private readonly trajLineGeo: THREE.BufferGeometry;
-  private readonly trajLineMat: THREE.LineBasicMaterial;
-  private readonly trajPositions = new Float32Array(256 * 3);
-  private readonly trajBounceMarkers: THREE.Mesh[] = [];
+  private readonly trajRibbonGeo: THREE.BufferGeometry;
+  private readonly trajRibbonMat: THREE.MeshBasicMaterial;
+  private readonly trajRibbonPositions = new Float32Array(256 * 2 * 3);
+  private readonly trajRibbonIndices: number[] = [];
+  private readonly trajBeads: THREE.Mesh[] = [];
+  private readonly trajBeadMat: THREE.MeshBasicMaterial;
+  private readonly trajBounceRings: THREE.Mesh[] = [];
+  private readonly trajBounceDots: THREE.Mesh[] = [];
   private readonly trajBounceMat: THREE.MeshBasicMaterial;
   private readonly trajEndRing: THREE.Mesh;
   private readonly trajEndRingMat: THREE.MeshBasicMaterial;
   private readonly trajEndCore: THREE.Mesh;
   private readonly trajEndCoreMat: THREE.MeshBasicMaterial;
+  private readonly trajEndBeacon: THREE.Mesh;
+  private readonly trajEndBeaconMat: THREE.MeshBasicMaterial;
   private readonly trajBlastRing: THREE.Mesh;
   private readonly trajBlastRingMat: THREE.MeshBasicMaterial;
+  private readonly trajZAxis = new THREE.Vector3(0, 0, 1);
+  private readonly trajScratchNormal = new THREE.Vector3();
+  private readonly trajScratchDir = new THREE.Vector3();
+  private readonly trajScratchToCam = new THREE.Vector3();
+  private readonly trajScratchSide = new THREE.Vector3();
+
+  // Interactive Armory Wall weapon plaques
+  private readonly armoryGroup = new THREE.Group();
+  private readonly armoryVisuals = new Map<
+    string,
+    { panel: ArmoryPanel; frameMat: THREE.MeshBasicMaterial; faceMat: THREE.MeshStandardMaterial }
+  >();
+  private readonly armoryTexCache = new Map<ArmoryWeaponId, THREE.CanvasTexture>();
+  private armoryHeaderTex: THREE.CanvasTexture | null = null;
 
   private currentWorldBounds = { minX: -70, maxX: 70, minZ: -55, maxZ: 55 };
   private dummiesVisible = true;
@@ -822,64 +1101,104 @@ export class SceneRenderer {
     this.flashlightFill = new THREE.PointLight(0xffeed4, 0, 9.5, 1.7);
     this.scene.add(this.flashlightSpot, this.flashlightTarget, this.flashlightFill);
 
-    // Translucent grenade trajectory arc, bounce nodes, and landing/detonation ring
-    this.trajLineGeo = new THREE.BufferGeometry();
-    this.trajLineGeo.setAttribute('position', new THREE.BufferAttribute(this.trajPositions, 3));
-    this.trajLineMat = new THREE.LineBasicMaterial({
-      color: 0xfbbf24,
-      transparent: true,
-      opacity: 0.52,
-      depthWrite: false,
-    });
-    this.trajLine = new THREE.Line(this.trajLineGeo, this.trajLineMat);
-    this.trajLine.frustumCulled = false;
-    this.trajGroup.add(this.trajLine);
-
-    this.trajBounceMat = new THREE.MeshBasicMaterial({
-      color: 0xfde68a,
-      transparent: true,
-      opacity: 0.58,
-      depthWrite: false,
-    });
-    const bounceGeo = new THREE.OctahedronGeometry(0.11, 0);
-    for (let i = 0; i < 6; i++) {
-      const m = new THREE.Mesh(bounceGeo, this.trajBounceMat);
-      m.visible = false;
-      this.trajBounceMarkers.push(m);
-      this.trajGroup.add(m);
+    // Translucent 3D camera-facing trajectory ribbon (never degenerates to 1px WebGL line!)
+    this.trajRibbonGeo = new THREE.BufferGeometry();
+    this.trajRibbonGeo.setAttribute('position', new THREE.BufferAttribute(this.trajRibbonPositions, 3));
+    for (let i = 0; i < 255; i++) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      this.trajRibbonIndices.push(a, b, c, b, d, c);
     }
-
-    this.trajEndRingMat = new THREE.MeshBasicMaterial({
+    this.trajRibbonGeo.setIndex(this.trajRibbonIndices);
+    this.trajRibbonMat = new THREE.MeshBasicMaterial({
       color: 0xfbbf24,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.3,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    this.trajEndRing = new THREE.Mesh(new THREE.RingGeometry(0.26, 0.36, 28), this.trajEndRingMat);
+    const ribbonMesh = new THREE.Mesh(this.trajRibbonGeo, this.trajRibbonMat);
+    ribbonMesh.frustumCulled = false;
+    this.trajGroup.add(ribbonMesh);
+
+    // 18 glowing translucent beads flowing smoothly along the arc for instant depth & speed perception
+    this.trajBeadMat = new THREE.MeshBasicMaterial({
+      color: 0xfef3c7,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    const beadGeo = new THREE.SphereGeometry(0.052, 10, 8);
+    for (let i = 0; i < 18; i++) {
+      const bead = new THREE.Mesh(beadGeo, this.trajBeadMat);
+      bead.visible = false;
+      this.trajBeads.push(bead);
+      this.trajGroup.add(bead);
+    }
+
+    // Surface-aligned translucent rings + core dots at every wall/floor bounce
+    this.trajBounceMat = new THREE.MeshBasicMaterial({
+      color: 0xfde68a,
+      transparent: true,
+      opacity: 0.74,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const bounceRingGeo = new THREE.RingGeometry(0.18, 0.3, 24);
+    const bounceDotGeo = new THREE.SphereGeometry(0.085, 10, 8);
+    for (let i = 0; i < 6; i++) {
+      const ring = new THREE.Mesh(bounceRingGeo, this.trajBounceMat);
+      ring.visible = false;
+      this.trajBounceRings.push(ring);
+      const dot = new THREE.Mesh(bounceDotGeo, this.trajBounceMat);
+      dot.visible = false;
+      this.trajBounceDots.push(dot);
+      this.trajGroup.add(ring, dot);
+    }
+
+    // Far-readable drop/detonation target ring, glowing core, vertical beacon needle & frag blast ring
+    this.trajEndRingMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.trajEndRing = new THREE.Mesh(new THREE.RingGeometry(0.32, 0.48, 32), this.trajEndRingMat);
     this.trajEndRing.rotation.x = -Math.PI / 2;
 
     this.trajEndCoreMat = new THREE.MeshBasicMaterial({
       color: 0xfef3c7,
       transparent: true,
-      opacity: 0.7,
+      opacity: 0.85,
       depthWrite: false,
     });
-    this.trajEndCore = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10), this.trajEndCoreMat);
+    this.trajEndCore = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 10), this.trajEndCoreMat);
+
+    this.trajEndBeaconMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+    });
+    this.trajEndBeacon = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.045, 1.35, 10, 1, true), this.trajEndBeaconMat);
 
     this.trajBlastRingMat = new THREE.MeshBasicMaterial({
       color: 0xf97316,
       transparent: true,
-      opacity: 0.2,
+      opacity: 0.24,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    this.trajBlastRing = new THREE.Mesh(new THREE.RingGeometry(2.75, 2.95, 44), this.trajBlastRingMat);
+    this.trajBlastRing = new THREE.Mesh(new THREE.RingGeometry(2.75, 2.98, 48), this.trajBlastRingMat);
     this.trajBlastRing.rotation.x = -Math.PI / 2;
 
-    this.trajGroup.add(this.trajEndRing, this.trajEndCore, this.trajBlastRing);
+    this.trajGroup.add(this.trajEndRing, this.trajEndCore, this.trajEndBeacon, this.trajBlastRing);
     this.trajGroup.visible = false;
     this.scene.add(this.trajGroup);
+    this.scene.add(this.armoryGroup);
 
     const surfaces: SurfaceType[] = ['concrete', 'metal', 'wood', 'gravel', 'grass'];
     for (const s of surfaces) {
@@ -932,33 +1251,100 @@ export class SceneRenderer {
   }
 
   /**
-   * Renders the faint translucent predicted trajectory arc, wall/floor bounce nodes,
-   * and landing/detonation ring while the player holds or cooks a grenade.
+   * Renders a readable 3D curved translucent trajectory ribbon launching smoothly from the right hand
+   * into the exact deterministic bounce & drop points, plus animated flow beads, surface-aligned bounce rings,
+   * and a far-readable vertical drop beacon.
    */
   syncGrenadeTrajectory(
     preview: GrenadeTrajectoryPreview | null,
     kind: GrenadeKind,
     cooking: boolean,
     fuseFracRemaining: number,
+    camPose?: CameraPose,
   ): void {
-    if (!preview || preview.points.length < 2) {
+    if (!preview || preview.points.length < 2 || !camPose) {
       this.trajGroup.visible = false;
       return;
     }
 
     this.trajGroup.visible = true;
-    const maxPts = Math.min(256, preview.points.length);
-    for (let i = 0; i < maxPts; i++) {
-      const pt = preview.points[i]!;
-      this.trajPositions[i * 3] = pt.x;
-      this.trajPositions[i * 3 + 1] = pt.y;
-      this.trajPositions[i * 3 + 2] = pt.z;
-    }
-    this.trajLineGeo.setDrawRange(0, maxPts);
-    (this.trajLineGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    const rawPts = preview.points;
+    const maxPts = Math.min(256, rawPts.length);
 
+    // Camera basis for right-hand visual arc offset so the curve reads cleanly in 3D from 1st-person POV
+    const cosP = Math.cos(camPose.pitch);
+    const fwdX = -Math.sin(camPose.yaw) * cosP;
+    const fwdY = Math.sin(camPose.pitch);
+    const fwdZ = -Math.cos(camPose.yaw) * cosP;
+    const rightX = Math.cos(camPose.yaw);
+    const rightZ = -Math.sin(camPose.yaw);
+    // Up = cross(right, fwd)
+    const upX = -rightZ * fwdY;
+    const upY = rightZ * fwdX - rightX * fwdZ;
+    const upZ = rightX * fwdY;
+
+    // Right-hand start offset blended seamlessly into exact physics curve over first 2.8m
+    const offX = rightX * 0.27 - upX * 0.2 + fwdX * 0.2;
+    const offY = -upY * 0.2 + fwdY * 0.2;
+    const offZ = rightZ * 0.27 - upZ * 0.2 + fwdZ * 0.2;
+
+    const visualPts: Array<{ x: number; y: number; z: number; distAlong: number }> = [];
+    let totalArcLen = 0;
+    for (let i = 0; i < maxPts; i++) {
+      const p = rawPts[i]!;
+      if (i > 0) {
+        const prev = rawPts[i - 1]!;
+        totalArcLen += Math.hypot(p.x - prev.x, p.y - prev.y, p.z - prev.z);
+      }
+      const u = Math.min(1, totalArcLen / 2.8);
+      const blend = 1 - u * u * (3 - 2 * u); // 1 at hand -> 0 at 2.8m onward (exact physics!)
+      visualPts.push({
+        x: p.x + offX * blend,
+        y: p.y + offY * blend,
+        z: p.z + offZ * blend,
+        distAlong: totalArcLen,
+      });
+    }
+
+    // Build camera-facing translucent 3D ribbon geometry
+    for (let i = 0; i < maxPts; i++) {
+      const curr = visualPts[i]!;
+      const prev = visualPts[Math.max(0, i - 1)]!;
+      const next = visualPts[Math.min(maxPts - 1, i + 1)]!;
+      this.trajScratchDir.set(next.x - prev.x, next.y - prev.y, next.z - prev.z);
+      if (this.trajScratchDir.lengthSq() < 1e-8) {
+        this.trajScratchDir.set(fwdX, fwdY, fwdZ);
+      } else {
+        this.trajScratchDir.normalize();
+      }
+      this.trajScratchToCam.set(camPose.x - curr.x, camPose.y - curr.y, camPose.z - curr.z);
+      const distFromCam = this.trajScratchToCam.length();
+      if (distFromCam > 1e-4) this.trajScratchToCam.divideScalar(distFromCam);
+      else this.trajScratchToCam.set(0, 1, 0);
+
+      this.trajScratchSide.crossVectors(this.trajScratchDir, this.trajScratchToCam);
+      if (this.trajScratchSide.lengthSq() < 1e-6) {
+        this.trajScratchSide.set(rightX, 0, rightZ);
+      } else {
+        this.trajScratchSide.normalize();
+      }
+
+      // Scale ribbon width gently with distance so the arc stays crisp & readable far away
+      const halfW = Math.min(0.095, Math.max(0.024, 0.022 + distFromCam * 0.0024));
+      const vi = i * 6;
+      this.trajRibbonPositions[vi] = curr.x - this.trajScratchSide.x * halfW;
+      this.trajRibbonPositions[vi + 1] = curr.y - this.trajScratchSide.y * halfW;
+      this.trajRibbonPositions[vi + 2] = curr.z - this.trajScratchSide.z * halfW;
+      this.trajRibbonPositions[vi + 3] = curr.x + this.trajScratchSide.x * halfW;
+      this.trajRibbonPositions[vi + 4] = curr.y + this.trajScratchSide.y * halfW;
+      this.trajRibbonPositions[vi + 5] = curr.z + this.trajScratchSide.z * halfW;
+    }
+    this.trajRibbonGeo.setDrawRange(0, (maxPts - 1) * 6);
+    (this.trajRibbonGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+
+    const nowMs = performance.now();
     const danger = cooking && fuseFracRemaining < 0.35;
-    const pulse = danger ? 0.55 + 0.45 * Math.sin(performance.now() * 0.025) : 1;
+    const pulse = danger ? 0.55 + 0.45 * Math.sin(nowMs * 0.025) : 1;
     const baseHex = danger
       ? 0xef4444
       : kind === 'frag'
@@ -967,40 +1353,175 @@ export class SceneRenderer {
           ? 0xbae6fd
           : 0xcbd5e1;
 
-    this.trajLineMat.color.setHex(baseHex);
-    this.trajLineMat.opacity = cooking ? 0.48 + 0.24 * pulse : 0.38;
+    this.trajRibbonMat.color.setHex(baseHex);
+    this.trajRibbonMat.opacity = cooking ? 0.28 + 0.16 * pulse : 0.22;
 
+    // Position animated flowing translucent beads evenly along the arc
+    this.trajBeadMat.color.setHex(danger ? 0xfca5a5 : 0xfef3c7);
+    this.trajBeadMat.opacity = cooking ? 0.78 : 0.58;
+    const beadSpacing = Math.max(0.75, totalArcLen / this.trajBeads.length);
+    const flowOffset = ((nowMs * 0.001 * 2.2) % beadSpacing);
+    let segIdx = 0;
+    for (let b = 0; b < this.trajBeads.length; b++) {
+      const bead = this.trajBeads[b]!;
+      const targetD = flowOffset + b * beadSpacing;
+      if (targetD < 0.4 || targetD >= totalArcLen - 0.15) {
+        bead.visible = false;
+        continue;
+      }
+      while (segIdx < maxPts - 2 && visualPts[segIdx + 1]!.distAlong < targetD) {
+        segIdx++;
+      }
+      const p0 = visualPts[segIdx]!;
+      const p1 = visualPts[segIdx + 1]!;
+      const span = Math.max(1e-5, p1.distAlong - p0.distAlong);
+      const frac = Math.min(1, Math.max(0, (targetD - p0.distAlong) / span));
+      const bx = p0.x + (p1.x - p0.x) * frac;
+      const by = p0.y + (p1.y - p0.y) * frac;
+      const bz = p0.z + (p1.z - p0.z) * frac;
+      const distCam = Math.hypot(bx - camPose.x, by - camPose.y, bz - camPose.z);
+      bead.visible = true;
+      bead.position.set(bx, by, bz);
+      bead.scale.setScalar(Math.min(2.1, Math.max(0.75, 0.7 + distCam * 0.055)));
+    }
+
+    // Surface-aligned translucent rings at every predicted wall/floor bounce
     this.trajBounceMat.color.setHex(danger ? 0xfca5a5 : baseHex);
-    this.trajBounceMat.opacity = cooking ? 0.62 : 0.44;
-    for (let i = 0; i < this.trajBounceMarkers.length; i++) {
-      const marker = this.trajBounceMarkers[i]!;
+    this.trajBounceMat.opacity = cooking ? 0.78 : 0.62;
+    for (let i = 0; i < this.trajBounceRings.length; i++) {
+      const ring = this.trajBounceRings[i]!;
+      const dot = this.trajBounceDots[i]!;
       const b = preview.bounces[i];
       if (b) {
-        marker.visible = true;
-        marker.position.set(b.x, b.y, b.z);
-        marker.rotation.y = performance.now() * 0.002 + i;
+        ring.visible = true;
+        dot.visible = true;
+        this.trajScratchNormal.set(b.nx, b.ny, b.nz).normalize();
+        ring.position.set(b.x + b.nx * 0.03, b.y + b.ny * 0.03, b.z + b.nz * 0.03);
+        ring.quaternion.setFromUnitVectors(this.trajZAxis, this.trajScratchNormal);
+        const distCam = Math.hypot(b.x - camPose.x, b.y - camPose.y, b.z - camPose.z);
+        const bScale = Math.min(2.0, Math.max(0.9, 0.85 + distCam * 0.03));
+        ring.scale.setScalar(bScale);
+        dot.position.set(b.x, b.y, b.z);
+        dot.scale.setScalar(bScale);
       } else {
-        marker.visible = false;
+        ring.visible = false;
+        dot.visible = false;
       }
     }
 
+    // Far-readable end target ring + glowing core + vertical drop beacon + frag blast zone
     const end = preview.endPoint;
+    const endDistCam = Math.hypot(end.x - camPose.x, end.y - camPose.y, end.z - camPose.z);
+    const endScale = Math.min(2.1, Math.max(1.0, 0.9 + endDistCam * 0.025));
+
     this.trajEndCore.position.set(end.x, end.y, end.z);
-    this.trajEndCoreMat.color.setHex(danger ? 0xfca5a5 : baseHex);
-    this.trajEndCoreMat.opacity = cooking ? 0.72 * pulse : 0.48;
+    this.trajEndCoreMat.color.setHex(danger ? 0xfca5a5 : 0xfef3c7);
+    this.trajEndCoreMat.opacity = cooking ? 0.88 * pulse : 0.72;
+    this.trajEndCore.scale.setScalar(endScale);
 
-    this.trajEndRing.position.set(end.x, end.y + 0.03, end.z);
+    this.trajEndRing.position.set(end.x, end.y + 0.04, end.z);
     this.trajEndRingMat.color.setHex(baseHex);
-    this.trajEndRingMat.opacity = cooking ? 0.6 * pulse : 0.42;
-    const ringScale = cooking ? 0.9 + 0.25 * pulse : 1.0;
-    this.trajEndRing.scale.setScalar(ringScale);
+    this.trajEndRingMat.opacity = cooking ? 0.78 * pulse : 0.6;
+    this.trajEndRing.scale.setScalar(endScale * (cooking ? 0.92 + 0.22 * pulse : 1.0));
 
-    // Show faint lethal-radius preview ring for frag grenades
+    this.trajEndBeacon.position.set(end.x, end.y + 0.7, end.z);
+    this.trajEndBeaconMat.color.setHex(baseHex);
+    this.trajEndBeaconMat.opacity = cooking ? 0.42 * pulse : 0.28;
+
     this.trajBlastRing.visible = kind === 'frag';
     if (kind === 'frag') {
       this.trajBlastRing.position.set(end.x, Math.max(0.03, end.y), end.z);
       this.trajBlastRingMat.color.setHex(danger ? 0xef4444 : 0xf97316);
-      this.trajBlastRingMat.opacity = cooking ? 0.22 * pulse : 0.13;
+      this.trajBlastRingMat.opacity = cooking ? 0.26 * pulse : 0.16;
+    }
+  }
+
+  private buildArmoryVisuals(world: World): void {
+    while (this.armoryGroup.children.length > 0) {
+      const child = this.armoryGroup.children[0]!;
+      this.armoryGroup.remove(child);
+    }
+    this.armoryVisuals.clear();
+
+    if (world.armoryPanels.length === 0) return;
+
+    if (!this.armoryHeaderTex) {
+      this.armoryHeaderTex = createArmoryHeaderTexture();
+    }
+
+    for (const hdr of world.armoryHeaders) {
+      const yaw = Math.atan2(hdr.nx, hdr.nz);
+      const mesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(hdr.width, 0.72),
+        new THREE.MeshStandardMaterial({
+          map: this.armoryHeaderTex,
+          emissiveMap: this.armoryHeaderTex,
+          emissive: 0xffffff,
+          emissiveIntensity: 0.6,
+          roughness: 0.5,
+          metalness: 0.1,
+        }),
+      );
+      mesh.position.set(hdr.x, hdr.y, hdr.z);
+      mesh.rotation.y = yaw;
+      this.armoryGroup.add(mesh);
+    }
+
+    for (const panel of world.armoryPanels) {
+      let tex = this.armoryTexCache.get(panel.weaponId);
+      if (!tex) {
+        tex = createArmoryPanelTexture(panel.weaponId);
+        this.armoryTexCache.set(panel.weaponId, tex);
+      }
+      const yaw = Math.atan2(panel.nx, panel.nz);
+
+      const frameMat = new THREE.MeshBasicMaterial({ color: 0x334155 });
+      const frameMesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(panel.width + 0.08, panel.height + 0.08),
+        frameMat,
+      );
+      frameMesh.position.set(panel.x, panel.y, panel.z);
+      frameMesh.rotation.y = yaw;
+
+      const faceMat = new THREE.MeshStandardMaterial({
+        map: tex,
+        emissiveMap: tex,
+        emissive: 0xffffff,
+        emissiveIntensity: 0.52,
+        roughness: 0.45,
+        metalness: 0.15,
+      });
+      const faceMesh = new THREE.Mesh(new THREE.PlaneGeometry(panel.width, panel.height), faceMat);
+      faceMesh.position.set(panel.x + panel.nx * 0.012, panel.y, panel.z + panel.nz * 0.012);
+      faceMesh.rotation.y = yaw;
+
+      this.armoryGroup.add(frameMesh, faceMesh);
+      this.armoryVisuals.set(panel.id, { panel, frameMat, faceMat });
+    }
+  }
+
+  syncArmoryPanels(
+    loadout: PlayerLoadout,
+    hoveredPanelId: string | null,
+    flashPanelId: string | null,
+  ): void {
+    for (const [id, vis] of this.armoryVisuals) {
+      const wId = vis.panel.weaponId;
+      const isEquipped =
+        loadout.primary === wId || loadout.secondary === wId || loadout.grenade === wId;
+      if (id === flashPanelId) {
+        vis.frameMat.color.setHex(0xffffff);
+        vis.faceMat.emissiveIntensity = 1.15;
+      } else if (id === hoveredPanelId) {
+        vis.frameMat.color.setHex(isEquipped ? 0xfde047 : 0xe2e8f0);
+        vis.faceMat.emissiveIntensity = 0.85;
+      } else if (isEquipped) {
+        vis.frameMat.color.setHex(0xf59e0b);
+        vis.faceMat.emissiveIntensity = 0.68;
+      } else {
+        vis.frameMat.color.setHex(0x334155);
+        vis.faceMat.emissiveIntensity = 0.48;
+      }
     }
   }
 
@@ -1036,6 +1557,7 @@ export class SceneRenderer {
 
     this.applyTimeOfDay(world.timeOfDay);
     this.buildWorldMeshes(world);
+    this.buildArmoryVisuals(world);
 
     for (const d of dummies) {
       const vis = createDummyVisual(d);

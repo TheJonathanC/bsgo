@@ -96,6 +96,7 @@ export class Hud {
   private readonly grenadeCookTrackEl: HTMLDivElement;
   private readonly grenadeCookFillEl: HTMLDivElement;
   private readonly grenadeCookHintEl: HTMLDivElement;
+  private readonly armoryPromptEl: HTMLDivElement;
   private readonly flashlightBadgeEl: HTMLDivElement;
   private readonly damageVignetteEl: HTMLDivElement;
   private readonly hitDirLayerEl: HTMLDivElement;
@@ -229,6 +230,8 @@ export class Hud {
     this.grenadeCookTrackEl.appendChild(this.grenadeCookFillEl);
     this.grenadeCookHintEl = el('div', 'grenade-cook-hint');
     this.grenadeCookEl.append(this.grenadeCookTrackEl, this.grenadeCookHintEl);
+
+    this.armoryPromptEl = el('div', 'armory-prompt hidden');
 
     this.flashlightBadgeEl = el('div', 'hud-flashlight hidden', '[T] FLASHLIGHT OFF');
 
@@ -499,6 +502,7 @@ export class Hud {
       this.hitmarkerEl,
       this.meleeChargeTrackEl,
       this.grenadeCookEl,
+      this.armoryPromptEl,
       this.hitDirLayerEl,
       this.hudEl,
       this.deathOverlayEl,
@@ -533,6 +537,27 @@ export class Hud {
     this.flashlightBadgeEl.textContent = `[${keyLabel}] FLASHLIGHT ${enabled ? 'ON' : 'OFF'}`;
   }
 
+  setArmoryPrompt(weaponName: string | null, alreadyEquipped = false): void {
+    if (!weaponName || this.paused) {
+      this.armoryPromptEl.classList.add('hidden');
+      return;
+    }
+    this.armoryPromptEl.classList.remove('hidden');
+    this.armoryPromptEl.classList.toggle('equipped', alreadyEquipped);
+    this.armoryPromptEl.textContent = alreadyEquipped
+      ? `${weaponName} · EQUIPPED  ([G] / SHOOT TO DRAW)`
+      : `SHOOT OR PRESS [G] TO EQUIP  ${weaponName}`;
+  }
+
+  triggerArmoryToast(weaponName: string): void {
+    this.pickupToastEl.textContent = `EQUIPPED ${weaponName}`;
+    this.pickupToastEl.className = 'hud-pickup-toast ammo';
+    if (this.pickupToastTimer !== null) window.clearTimeout(this.pickupToastTimer);
+    this.pickupToastTimer = window.setTimeout(() => {
+      this.pickupToastEl.classList.add('hidden');
+    }, 1500);
+  }
+
   setPaused(paused: boolean): void {
     this.paused = paused;
     if (!paused) this.started = true;
@@ -543,7 +568,10 @@ export class Hud {
     this.crosshairEl.classList.toggle('hidden', paused);
     this.meleeChargeTrackEl.classList.toggle('hidden', paused);
     this.grenadeCookEl.classList.toggle('hidden', paused);
-    if (paused) this.scopeOverlayEl.classList.add('hidden');
+    if (paused) {
+      this.armoryPromptEl.classList.add('hidden');
+      this.scopeOverlayEl.classList.add('hidden');
+    }
     this.nameInput.classList.toggle('hidden', this.inRoom);
     this.refreshScoreboard();
   }

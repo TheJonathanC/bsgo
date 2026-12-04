@@ -97,6 +97,8 @@ export function createTacticalArenaMap(
   b.addBoxCenter(0, 0, -39.5, 5.2, 2.6, 1.0, 'concrete', C_WALL_CONCRETE);
   b.addBoxCenter(-20, 0, -45, 2.2, 1.5, 2.2, 'wood', C_WOOD);
   b.addBoxCenter(20, 0, -45, 2.2, 1.5, 2.2, 'wood', C_WOOD);
+  // Interactive Armory Wall facing Blue Spawn
+  b.addArmoryWall(-9.75, 0, -37.54, 0, -1);
 
   // Red Spawn floor accent + mirrored tactical exits
   b.addAabb(-26, -0.04, 36, 26, 0.002, 54, 'concrete', C_FLOOR_SPAWN_RED, 'floor');
@@ -106,6 +108,8 @@ export function createTacticalArenaMap(
   b.addBoxCenter(0, 0, 39.5, 5.2, 2.6, 1.0, 'concrete', C_WALL_CONCRETE);
   b.addBoxCenter(-20, 0, 45, 2.2, 1.5, 2.2, 'wood', C_WOOD);
   b.addBoxCenter(20, 0, 45, 2.2, 1.5, 2.2, 'wood', C_WOOD);
+  // Interactive Armory Wall facing Red Spawn
+  b.addArmoryWall(9.75, 0, 37.54, 0, 1);
 
   // =========================================================================
   // 2. LANE SEPARATION WALLS (carving clean A-Lane, Mid, and B-Lane corridors)

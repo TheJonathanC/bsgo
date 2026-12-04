@@ -69,6 +69,87 @@ export interface SpawnPoint {
   yaw: number;
 }
 
+export type ArmoryWeaponId =
+  | 'ak47'
+  | 'awm'
+  | 'remington870'
+  | 'mp5'
+  | 'glock17'
+  | 'deagle'
+  | 'frag'
+  | 'smoke'
+  | 'flash';
+
+export interface ArmoryPanel {
+  id: string;
+  weaponId: ArmoryWeaponId;
+  x: number;
+  y: number;
+  z: number;
+  /** Outward unit normal of the front face */
+  nx: number;
+  nz: number;
+  /** Horizontal right tangent vector looking at the wall face */
+  rx: number;
+  rz: number;
+  width: number;
+  height: number;
+}
+
+export interface ArmoryWallHeader {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  nx: number;
+  nz: number;
+  width: number;
+}
+
+/**
+ * Exact ray-plane intersection against interactive Armory Wall weapon plaques.
+ * Returns the closest front-facing panel hit within maxDist, or null.
+ */
+export function raycastArmoryPanels(
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  maxDist: number,
+  panels: readonly ArmoryPanel[],
+): { panel: ArmoryPanel; distance: number } | null {
+  let best: ArmoryPanel | null = null;
+  let bestDist = maxDist;
+
+  for (let i = 0; i < panels.length; i++) {
+    const p = panels[i]!;
+    const denom = dx * p.nx + dz * p.nz;
+    // Must approach the front face of the plaque
+    if (denom >= -0.05) continue;
+
+    const t = ((p.x - ox) * p.nx + (p.z - oz) * p.nz) / denom;
+    if (t <= 0.1 || t >= bestDist) continue;
+
+    const hx = ox + dx * t;
+    const hy = oy + dy * t;
+    const hz = oz + dz * t;
+
+    const relX = hx - p.x;
+    const relY = hy - p.y;
+    const relZ = hz - p.z;
+
+    const u = relX * p.rx + relZ * p.rz;
+    if (Math.abs(u) <= p.width * 0.5 && Math.abs(relY) <= p.height * 0.5) {
+      bestDist = t;
+      best = p;
+    }
+  }
+
+  return best ? { panel: best, distance: bestDist } : null;
+}
+
 /**
  * Uniform 2D spatial hash grid (4 m cells in XZ) for fast broadphase queries.
  * Designed to scale directly to the 320x320 m Phase 2 map.
@@ -167,6 +248,8 @@ export interface World {
   readonly pickups: readonly PickupSpawn[];
   readonly hillZones: readonly HillZone[];
   readonly markers: readonly MapMarker[];
+  readonly armoryPanels: readonly ArmoryPanel[];
+  readonly armoryHeaders: readonly ArmoryWallHeader[];
   readonly timeOfDay: TimeOfDayId;
   readonly mapConfig?: MapConfig;
   readonly bounds: WorldBounds;
@@ -184,10 +267,13 @@ export class WorldBuilder {
   private nextId = 1;
   private nextPickupId = 1;
   private nextHillId = 1;
+  private nextArmoryId = 1;
   readonly colliders: Collider[] = [];
   readonly markers: MapMarker[] = [];
   readonly pickups: PickupSpawn[] = [];
   readonly hillZones: HillZone[] = [];
+  readonly armoryPanels: ArmoryPanel[] = [];
+  readonly armoryHeaders: ArmoryWallHeader[] = [];
 
   addAabb(
     minX: number,
@@ -425,6 +511,77 @@ export class WorldBuilder {
     return h;
   }
 
+  /**
+   * Mounts a complete 9-weapon interactive Armory Rack (4 Primaries + 2 Sidearms + 3 Grenades)
+   * flush against a wall face at (cx, baseY, cz) with outward face normal (nx, nz).
+   */
+  addArmoryWall(cx: number, baseY: number, cz: number, nx: number, nz: number): void {
+    const wallIdx = this.nextArmoryId++;
+    const nLen = Math.hypot(nx, nz) || 1;
+    const unx = nx / nLen;
+    const unz = nz / nLen;
+    // Viewer-right tangent when facing the wall (looking along -normal): cross(up, normal) = (unz, 0, -unx)
+    const rx = unz;
+    const rz = -unx;
+
+    // Header sign above the 2 weapon rows
+    this.armoryHeaders.push({
+      id: `armory-hdr-${wallIdx}`,
+      x: cx,
+      y: baseY + 3.12,
+      z: cz,
+      nx: unx,
+      nz: unz,
+      width: 7.4,
+    });
+
+    // Top row: 4 Primary Weapons (centered across 7.2 m width)
+    const primaries: readonly ArmoryWeaponId[] = ['ak47', 'awm', 'remington870', 'mp5'];
+    const pW = 1.66;
+    const pH = 0.78;
+    const pGap = 0.18;
+    const pStart = -((primaries.length - 1) * (pW + pGap)) * 0.5;
+    for (let i = 0; i < primaries.length; i++) {
+      const u = pStart + i * (pW + pGap);
+      this.armoryPanels.push({
+        id: `armory-${wallIdx}-${primaries[i]}`,
+        weaponId: primaries[i]!,
+        x: cx + rx * u,
+        y: baseY + 2.34,
+        z: cz + rz * u,
+        nx: unx,
+        nz: unz,
+        rx,
+        rz,
+        width: pW,
+        height: pH,
+      });
+    }
+
+    // Bottom row: 2 Sidearms + 3 Tactical Grenades (centered across 7.2 m width)
+    const lower: readonly ArmoryWeaponId[] = ['glock17', 'deagle', 'frag', 'smoke', 'flash'];
+    const sW = 1.32;
+    const sH = 0.78;
+    const sGap = 0.16;
+    const sStart = -((lower.length - 1) * (sW + sGap)) * 0.5;
+    for (let i = 0; i < lower.length; i++) {
+      const u = sStart + i * (sW + sGap);
+      this.armoryPanels.push({
+        id: `armory-${wallIdx}-${lower[i]}`,
+        weaponId: lower[i]!,
+        x: cx + rx * u,
+        y: baseY + 1.34,
+        z: cz + rz * u,
+        nx: unx,
+        nz: unz,
+        rx,
+        rz,
+        width: sW,
+        height: sH,
+      });
+    }
+  }
+
   build(
     name: string,
     spawn: SpawnPoint,
@@ -482,6 +639,8 @@ export class WorldBuilder {
       pickups: this.pickups,
       hillZones,
       markers: this.markers,
+      armoryPanels: this.armoryPanels,
+      armoryHeaders: this.armoryHeaders,
       timeOfDay: options.timeOfDay ?? 'noon',
       mapConfig: options.mapConfig,
       bounds: { minX, maxX, minZ, maxZ },
@@ -666,6 +825,10 @@ export function createTestBoxMap(
   b.addBoxCenter(29.0, 0, -1.5, 1.6, 2.6, 5.0, 'concrete', C_CONCRETE, 'alley-l');
   b.addBoxCenter(31.65, 0, -1.5, 1.6, 2.6, 5.0, 'concrete', C_CONCRETE, 'alley-r');
   b.addMarker(23.0, 4.1, -1.0, 'GEOMETRY STRESS TEST', 'Cylinders · 45° V-wedge · tight alley');
+
+  // --- 9. Interactive Armory Weapon-Switch Wall (right beside spawn & firing line, facing West) ---
+  b.addAabb(11.4, 0, -5.6, 12.0, 3.7, 2.8, 'metal', 0x262d38, 'armory-wall');
+  b.addArmoryWall(11.36, 0, -1.4, -1, 0);
 
   if (pickupsEnabled) {
     b.addPickup('health', -4.5, 0, -4.5);

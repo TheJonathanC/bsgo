@@ -32,6 +32,7 @@ import {
   isSniperScopeActive,
   markMeleeHitResolved,
   predictGrenadeTrajectory,
+  raycastArmoryPanels,
   resolveHitscanShot,
   resolveMeleeAttack,
   stepGrenades,
@@ -646,10 +647,29 @@ describe('sim/ weapons, recoil, spread, and hitboxes', () => {
     expect(overcooked!.overcookedInHand).toBe(true);
     expect(overcooked!.remainingFuseSec).toBe(0);
 
-    // 4) Trajectory predictor accurately computes arc + bounce + landing spot
+    // 4) Trajectory predictor accurately computes arc + surface-normal bounce + landing spot
     const preview = predictGrenadeTrajectory('frag', 0, 1.5, 16, 0, 0.15, -1, 0, 0, false, world);
     expect(preview.points.length).toBeGreaterThan(10);
     expect(preview.bounces.length).toBeGreaterThanOrEqual(1);
+    const firstBounce = preview.bounces[0]!;
+    expect(Math.hypot(firstBounce.nx, firstBounce.ny, firstBounce.nz)).toBeCloseTo(1, 3);
     expect(Number.isFinite(preview.endPoint.x)).toBe(true);
+
+    // 5) Preset arenas include interactive 9-weapon Armory Walls hit cleanly by raycastArmoryPanels
+    const gym = createTestBoxMap();
+    expect(gym.armoryPanels.length).toBe(9);
+    expect(world.armoryPanels.length).toBe(18); // Red Spawn + Blue Spawn walls
+    const awmPanel = gym.armoryPanels.find((p) => p.weaponId === 'awm')!;
+    expect(awmPanel).toBeDefined();
+    const ox = 4.0;
+    const oy = 1.62;
+    const oz = awmPanel.z;
+    const dx = awmPanel.x - ox;
+    const dy = awmPanel.y - oy;
+    const dz = awmPanel.z - oz;
+    const dLen = Math.hypot(dx, dy, dz);
+    const hit = raycastArmoryPanels(ox, oy, oz, dx / dLen, dy / dLen, dz / dLen, 25, gym.armoryPanels);
+    expect(hit).not.toBeNull();
+    expect(hit!.panel.weaponId).toBe('awm');
   });
 });

@@ -3,6 +3,8 @@ import './ui/styles.css';
 import {
   ActiveGrenade,
   ActiveSmokeCloud,
+  ArmoryPanel,
+  ArmoryWeaponId,
   DEFAULT_MAP_CONFIG,
   GrenadeKind,
   HEALTH_PICKUP_AMOUNT,
@@ -42,6 +44,7 @@ import {
   len2,
   markMeleeHitResolved,
   predictGrenadeTrajectory,
+  raycastArmoryPanels,
   raycastWorld,
   refillGrenadeAmmo,
   refillReserveAmmo,
@@ -460,6 +463,44 @@ function bootstrap(): void {
     },
   });
 
+  let hoveredArmoryPanel: ArmoryPanel | null = null;
+  let armoryFlashPanelId: string | null = null;
+  let armoryFlashTimerSec = 0;
+  let pendingArmorySwitch: ArmoryWeaponId | null = null;
+
+  const equipWeaponFromArmory = (weaponId: ArmoryWeaponId, panelId: string): void => {
+    const spec = WEAPONS[weaponId];
+    const nextLoadout = { ...settings.loadout };
+    if (spec.slot === 1) {
+      nextLoadout.primary = weaponId as typeof nextLoadout.primary;
+    } else if (spec.slot === 2) {
+      nextLoadout.secondary = weaponId as typeof nextLoadout.secondary;
+    } else if (spec.slot === 4) {
+      nextLoadout.grenade = weaponId as typeof nextLoadout.grenade;
+    }
+
+    settings.loadout = nextLoadout;
+    saveSettings(settings);
+    account.updateFavoriteLoadout(nextLoadout);
+    currWeapon = applyLoadoutToWeaponState(currWeapon, nextLoadout);
+    if (net.getMode() === 'solo') {
+      // Top up freshly chosen weapon/grenade so switching on the range is immediately ready to fire
+      currWeapon.slots[weaponId].ammoInMag = spec.magSize;
+      if (!spec.isGrenade) {
+        currWeapon.slots[weaponId].reserveAmmo = spec.reserveMax;
+      }
+    }
+    pendingArmorySwitch = weaponId;
+    input.updateSettings(settings);
+    net.setLocalLoadout(nextLoadout);
+    menuHub.updateSettings(settings);
+
+    armoryFlashPanelId = panelId;
+    armoryFlashTimerSec = 0.28;
+    sound.playEquip(weaponId);
+    hud.triggerArmoryToast(spec.name);
+  };
+
   const debugOverlay = new DebugOverlay(root);
 
   const input = new InputManager(renderer.getCanvas(), settings, {
@@ -490,6 +531,11 @@ function bootstrap(): void {
       viewmodel.setFlashlightEnabled(on);
       hud.setFlashlightState(on, world.timeOfDay === 'night');
       sound.playFlashlightToggle();
+    },
+    onInteract: () => {
+      if (hoveredArmoryPanel && !menuHub.isMenuOrbitActive()) {
+        equipWeaponFromArmory(hoveredArmoryPanel.weaponId, hoveredArmoryPanel.id);
+      }
     },
     onScoreboard: (held) => {
       hud.setScoreboardHeld(held);
@@ -699,6 +745,7 @@ function bootstrap(): void {
 
     let bestDummyZone: HitZone | null = null;
     let anyDummyKilled = false;
+    let hitArmoryPanel: ArmoryPanel | null = null;
 
     for (let i = 0; i < pellets.length; i++) {
       const pellet = pellets[i]!;
@@ -721,6 +768,23 @@ function bootstrap(): void {
         checkDummies ? dummies : [],
       );
 
+      // Interactive Armory Wall: shooting any weapon plaque switches directly to that weapon!
+      if (!hitArmoryPanel && world.armoryPanels.length > 0 && i === 0) {
+        const armHit = raycastArmoryPanels(
+          eyePose.x,
+          eyePose.y,
+          eyePose.z,
+          dirX,
+          dirY,
+          dirZ,
+          hit.distance + 0.2,
+          world.armoryPanels,
+        );
+        if (armHit) {
+          hitArmoryPanel = armHit.panel;
+        }
+      }
+
       hitPointScratch.set(hit.x, hit.y, hit.z);
       hitNormalScratch.set(hit.nx, hit.ny, hit.nz);
 
@@ -740,6 +804,10 @@ function bootstrap(): void {
         }
         if (hit.killed) anyDummyKilled = true;
       }
+    }
+
+    if (hitArmoryPanel) {
+      equipWeaponFromArmory(hitArmoryPanel.weaponId, hitArmoryPanel.id);
     }
 
     if (bestDummyZone) {
@@ -769,6 +837,10 @@ function bootstrap(): void {
 
       input.setWeaponContext(getLogicalSelectedWeapon(currWeapon), currWeapon.adsFraction, currWeapon.loadout);
       const { input: tickInput, weaponCmd } = input.sampleTickInput(simTick);
+      if (pendingArmorySwitch) {
+        weaponCmd.switchTo = pendingArmorySwitch;
+        pendingArmorySwitch = null;
+      }
 
       if (netMode === 'host') {
         const hostStep = net.stepHostTick(tickInput, weaponCmd);
@@ -1301,9 +1373,45 @@ function bootstrap(): void {
         world,
         remFuse,
       );
-      renderer.syncGrenadeTrajectory(preview, gKind, currWeapon.grenadeCooking, fuseFrac);
+      renderer.syncGrenadeTrajectory(preview, gKind, currWeapon.grenadeCooking, fuseFrac, pose);
     } else {
       renderer.syncGrenadeTrajectory(null, 'frag', false, 1);
+    }
+
+    // Interactive Armory Wall hover detection & highlight sync
+    if (armoryFlashTimerSec > 0) {
+      armoryFlashTimerSec = Math.max(0, armoryFlashTimerSec - frameSec);
+      if (armoryFlashTimerSec <= 0) armoryFlashPanelId = null;
+    }
+    if (isAliveNow && !menuOrbit && world.armoryPanels.length > 0) {
+      const cosP = Math.cos(pose.pitch);
+      const dirX = -Math.sin(pose.yaw) * cosP;
+      const dirY = Math.sin(pose.pitch);
+      const dirZ = -Math.cos(pose.yaw) * cosP;
+      const armHit = raycastArmoryPanels(pose.x, pose.y, pose.z, dirX, dirY, dirZ, 18, world.armoryPanels);
+      if (armHit) {
+        const wallCheck = raycastWorld(pose.x, pose.y, pose.z, dirX, dirY, dirZ, armHit.distance - 0.08, world);
+        hoveredArmoryPanel = wallCheck.hit ? null : armHit.panel;
+      } else {
+        hoveredArmoryPanel = null;
+      }
+      renderer.syncArmoryPanels(settings.loadout, hoveredArmoryPanel?.id ?? null, armoryFlashPanelId);
+      if (hoveredArmoryPanel) {
+        const wId = hoveredArmoryPanel.weaponId;
+        const already =
+          settings.loadout.primary === wId ||
+          settings.loadout.secondary === wId ||
+          settings.loadout.grenade === wId;
+        hud.setArmoryPrompt(WEAPONS[wId].name, already);
+      } else {
+        hud.setArmoryPrompt(null);
+      }
+    } else {
+      hoveredArmoryPanel = null;
+      if (world.armoryPanels.length > 0) {
+        renderer.syncArmoryPanels(settings.loadout, null, null);
+      }
+      hud.setArmoryPrompt(null);
     }
 
     const pickupsToRender = netMode === 'host' ? net.getHostPickups() : activePickups;

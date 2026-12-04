@@ -2401,5 +2401,32 @@ input[type='range'] {
   border-color: rgba(245, 158, 11, 0.48);
 }
 
+/* Interactive Armory Wall Hover Prompt */
+.armory-prompt {
+  position: fixed;
+  left: 50%;
+  top: calc(50% + 76px);
+  transform: translateX(-50%);
+  z-index: 16;
+  pointer-events: none;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: #f8fafc;
+  padding: 6px 13px;
+  border-radius: 5px;
+  background: rgba(11, 15, 23, 0.78);
+  border: 1px solid rgba(245, 158, 11, 0.52);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  white-space: nowrap;
+}
+
+.armory-prompt.equipped {
+  color: #fde68a;
+  border-color: rgba(245, 158, 11, 0.75);
+}
+
+
 
 
